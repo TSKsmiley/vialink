@@ -177,6 +177,8 @@ Builds made without the key (local ones, and CI before this setup) have no updat
   keyboard layouts (Danish, German, …) in `src/core/keycodes/data/` from a vial-gui checkout.
   `pnpm vial:dump <path>` runs both, to catch up with upstream Vial in one step.
   `compress_fixtures.py` XZ-compresses the fixture definitions.
+- `src/mcp/`: the MCP server (Linux, `/dev/hidraw`) and `plugin/vialink/`: the Claude plugin that
+  runs it. See "Using ViaLink from Claude (MCP)".
 
 ### Writing an extension
 
@@ -215,6 +217,36 @@ website at <https://vialink.dev/docs/extensions.html>; this is the short version
 
 `manifest.test.ts` checks every built-in manifest (known ids, no dependency cycles, prefixed
 ids, hook dependencies, groups).
+
+## Using ViaLink from Claude (MCP)
+
+`plugin/vialink/` is a Claude plugin that lets Claude read and change a Vial keyboard: keymap,
+layers, layer names, tap dance, combos, macros, key overrides, QMK settings, lighting and `.vil`
+files. It runs an MCP server built from `src/mcp/` into one plain JavaScript file
+(`plugin/vialink/server/vialink-mcp.mjs`) that needs only Node.js 18+. Linux only: it opens the
+keyboard's `/dev/hidraw*` node, so it needs Vial's
+[udev rule](https://get.vial.today/manual/linux-udev.html).
+
+Without the plugin, add the server to Claude Code directly:
+
+```sh
+claude mcp add vialink -- node "$PWD/plugin/vialink/server/vialink-mcp.mjs"
+```
+
+or in a `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "vialink": { "command": "node", "args": ["/path/to/plugin/vialink/server/vialink-mcp.mjs"] }
+  }
+}
+```
+
+The server saves a `.vil` backup to `~/.local/share/vialink-mcp/backups/` before its first write
+and never unlocks the keyboard on its own. After changing `src/mcp/` or `src/core/`, run
+`pnpm mcp:bundle` to rebuild the plugin's server and `pnpm mcp:smoke` to test it against the demo
+keyboard (`--demo-only` serves just the simulated KLOR).
 
 ## Licence
 

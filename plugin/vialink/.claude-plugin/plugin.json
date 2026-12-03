@@ -1,0 +1,15 @@
+{
+  "name": "vialink",
+  "version": "0.1.0",
+  "description": "Read and change your Vial keyboard from Claude through ViaLink: keymap, layers, tap dance, combos, macros, layer names, lighting and .vil backups.",
+  "author": {
+    "name": "TSK_Smiley"
+  },
+  "homepage": "https://tsksmiley.github.io/vialink/",
+  "repository": "https://github.com/tsksmiley/vialink",
+  "license": "GPL-2.0-or-later",
+  "keywords": ["vial", "qmk", "keyboard", "keymap"],
+  "network": {
+    "hosts": []
+  }
+}
