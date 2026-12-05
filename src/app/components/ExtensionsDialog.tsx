@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { useEffect, useState } from "react";
-import { BUILTIN_EXTENSIONS } from "../../core/extensions/index.ts";
-import type { ExtensionGroup, KeyboardExtension } from "../../core/extensions/types.ts";
+import { useEffect, useMemo, useState } from "react";
+import { APP_LEVEL_EXTENSIONS, BUILTIN_EXTENSIONS } from "../../core/extensions/index.ts";
+import { availableOn } from "../../core/extensions/manifest.ts";
+import type {
+  AppLevelExtension,
+  ExtensionGroup,
+  KeyboardExtension,
+  NotifyAccess,
+  Platform,
+} from "../../core/extensions/types.ts";
 import type { Keyboard } from "../../core/keyboard.ts";
+import { ExtensionErrorBoundary } from "../extensions/ErrorBoundary.tsx";
+import { appLevelContext, appLevelUi, currentPlatform, stopAppLevelTasks } from "../extensions/appLevel.tsx";
 import { markTurnedOn, shortcutConflicts } from "../extensions/registry.tsx";
 import {
   nameList,
@@ -15,7 +24,7 @@ import {
 import { docsUrl } from "../docs.ts";
 import { errorMessage, useKeyboardVersion } from "../hooks.ts";
 
-const GROUPS: { id: ExtensionGroup; title: string; hint: string; open: boolean }[] = [
+const GROUPS: { id: Exclude<ExtensionGroup, "app">; title: string; hint: string; open: boolean }[] = [
   {
     id: "standard",
     title: "Standard Vial",
@@ -44,7 +53,19 @@ interface Props {
   onClose: () => void;
   /** The extensions to list; every built-in one by default (tests pass their own). */
   extensions?: readonly KeyboardExtension<unknown>[];
+  /** The app-level extensions to list; every built-in one by default. */
+  appExtensions?: readonly AppLevelExtension[];
+  /** Where ViaLink runs; decides which app-level extensions are available. */
+  platform?: Platform;
+  /** For app-level extensions' notices (their settings views' ctx.notify). */
+  onNotice?: (message: string) => void;
 }
+
+/** "the desktop app", for an app-level extension's unavailable line. */
+const PLATFORM_NAMES: Record<Platform, string> = {
+  desktop: "the ViaLink desktop app",
+  web: "the website",
+};
 
 interface Question {
   text: string;
@@ -68,10 +89,15 @@ export function ExtensionsDialog({
   onError,
   onClose,
   extensions = BUILTIN_EXTENSIONS,
+  appExtensions = APP_LEVEL_EXTENSIONS,
+  platform = currentPlatform(),
+  onNotice = () => undefined,
 }: Props) {
   useKeyboardVersion(keyboard);
   const [checking, setChecking] = useState<string | null>(null);
   const [question, setQuestion] = useState<Question | null>(null);
+  /** The app-level extension whose settings view is open. */
+  const [settingsOf, setSettingsOf] = useState<AppLevelExtension | null>(null);
   const active = new Set(keyboard?.activeExtensions.map((a) => a.extension.id) ?? []);
   const nameOf = (id: string) => extensions.find((e) => e.id === id)?.name ?? id;
   // A shortcut two switched-on extensions both want goes to the one loaded first.
@@ -81,11 +107,36 @@ export function ExtensionsDialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (question) setQuestion(null);
+      else if (settingsOf) setSettingsOf(null);
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, question]);
+  }, [onClose, question, settingsOf]);
+
+  /** App-level extensions have no requirements or conflicts: the switch is all there is. */
+  const toggleApp = (ext: AppLevelExtension, on: boolean) => {
+    if (on) markTurnedOn([ext.id]);
+    onChange(switchedOff(disabled, [{ id: ext.id, on }]));
+  };
+
+  const appStatus = (ext: AppLevelExtension): string | null => {
+    if (!availableOn(ext, platform)) {
+      return `Needs ${nameList(ext.platforms.map((p) => PLATFORM_NAMES[p]))}.`;
+    }
+    return disabled.has(ext.id) ? null : "On.";
+  };
+
+  if (settingsOf) {
+    return (
+      <AppLevelSettings
+        ext={settingsOf}
+        platform={platform}
+        notify={{ info: onNotice, error: onError }}
+        onBack={() => setSettingsOf(null)}
+      />
+    );
+  }
 
   const apply = async (changes: readonly SwitchChange[]) => {
     setQuestion(null);
@@ -236,6 +287,57 @@ export function ExtensionsDialog({
               </details>
             );
           })}
+          {appExtensions.length > 0 && (
+            <details open className="extension-group" aria-labelledby="ext-group-app">
+              <summary>
+                <svg className="chev" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" />
+                </svg>
+                <h3 id="ext-group-app">ViaLink app</h3>
+                <span className="hint">
+                  {appExtensions.filter((ext) => !disabled.has(ext.id)).length} of {appExtensions.length} on
+                </span>
+              </summary>
+              <p className="hint">
+                Features of ViaLink itself, not of a keyboard: they run while they are on, with or without a
+                keyboard open.
+              </p>
+              <ul className="extension-list">
+                {appExtensions.map((ext) => {
+                  const available = availableOn(ext, platform);
+                  const line = appStatus(ext);
+                  const hasSettings = available && !!appLevelUi(ext.id)?.settings;
+                  return (
+                    <li key={ext.id}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={available && !disabled.has(ext.id)}
+                          disabled={!available || checking !== null || question !== null}
+                          onChange={(e) => toggleApp(ext, e.target.checked)}
+                        />
+                        <strong>{ext.name}</strong>
+                      </label>
+                      <p className="hint">{ext.description}</p>
+                      {line && (
+                        <p
+                          className={`hint extension-status${available && !disabled.has(ext.id) ? " on" : ""}`}
+                          aria-live="polite"
+                        >
+                          {line}
+                        </p>
+                      )}
+                      {hasSettings && (
+                        <button className="self-start" onClick={() => setSettingsOf(ext)}>
+                          Settings…
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          )}
         </div>
         {question ? (
           <div
@@ -256,6 +358,51 @@ export function ExtensionsDialog({
             </button>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** An app-level extension's settings view, in the Extensions dialog's place, with its ctx. */
+function AppLevelSettings({
+  ext,
+  platform,
+  notify,
+  onBack,
+}: {
+  ext: AppLevelExtension;
+  platform: Platform;
+  notify: NotifyAccess;
+  onBack: () => void;
+}) {
+  const owner = `${ext.id}:settings`;
+  const ctx = useMemo(() => appLevelContext(ext, notify, owner, platform), [ext, notify, owner, platform]);
+  useEffect(() => () => stopAppLevelTasks(owner), [owner]);
+  const View = appLevelUi(ext.id)?.settings?.Component;
+  return (
+    <div className="dialog-backdrop" role="presentation" onClick={onBack}>
+      <div
+        className="dialog dialog-scroll wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ext-settings-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="dialog-head">
+          <h2 id="ext-settings-title">{ext.name}</h2>
+        </div>
+        <div className="dialog-body">
+          {View && (
+            <ExtensionErrorBoundary name={ext.name}>
+              <View ctx={ctx} />
+            </ExtensionErrorBoundary>
+          )}
+        </div>
+        <div className="dialog-actions">
+          <button className="primary" onClick={onBack}>
+            Done
+          </button>
+        </div>
       </div>
     </div>
   );

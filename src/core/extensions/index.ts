@@ -8,10 +8,12 @@ import { altRepeatKeyExtension } from "./alt-repeat-key.ts";
 import { qmkSettingsExtension } from "./qmk-settings.ts";
 import { layerSharingExtension } from "./layer-sharing.ts";
 import { lightingExtension } from "./lighting.ts";
-import type { CustomCommand, KeyboardExtension } from "./types.ts";
+import { mcpServerExtension } from "./mcp-server.ts";
+import type { AppLevelExtension, CustomCommand, KeyboardExtension } from "./types.ts";
 
 export type {
   ActiveExtension,
+  AppLevelExtension,
   CompatibleExtension,
   CustomCommand,
   DeviceContext,
@@ -19,6 +21,7 @@ export type {
   HostContext,
   KeyboardExtension,
   NonstandardExtension,
+  Platform,
   StandardExtension,
 } from "./types.ts";
 export { ExtensionCommandError } from "./types.ts";
@@ -42,3 +45,6 @@ export const BUILTIN_EXTENSIONS: readonly KeyboardExtension<unknown>[] = [
 export const CUSTOM_COMMANDS: readonly CustomCommand[] = BUILTIN_EXTENSIONS.flatMap((ext) =>
   ext.group === "nonstandard" ? ext.commands : [],
 );
+
+/** Every built-in app-level extension (features of ViaLink itself, not of a keyboard). */
+export const APP_LEVEL_EXTENSIONS: readonly AppLevelExtension[] = [mcpServerExtension];

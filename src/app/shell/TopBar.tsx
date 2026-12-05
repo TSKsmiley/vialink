@@ -39,8 +39,6 @@ interface Props {
   showLog: boolean;
   onToggleLog: () => void;
   onExtensions: () => void;
-  /** Opens the AI apps (MCP server) settings; desktop app only. */
-  onAiApps?: () => void;
   onDisconnect: () => void;
   onError: (message: string) => void;
   /** The desktop app's updater; null in the browser. */
@@ -54,7 +52,6 @@ export function TopBar({
   showLog,
   onToggleLog,
   onExtensions,
-  onAiApps,
   onDisconnect,
   onError,
   updater = null,
@@ -117,12 +114,6 @@ export function TopBar({
           <KeyboardLayoutItems />
           <InstallItem />
           {updater && <UpdateItems updater={updater} />}
-          {onAiApps && (
-            <>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item onClick={onAiApps}>AI apps (MCP server)…</DropdownMenu.Item>
-            </>
-          )}
           {keyboard && (
             <>
               <DropdownMenu.Separator />

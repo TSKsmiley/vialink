@@ -73,7 +73,7 @@ async function forward(line) {
   } catch (err) {
     return fail(
       `Cannot reach ViaLink at ${url} (${err?.cause?.code ?? err?.message ?? err}). ` +
-        "Start the ViaLink desktop app and turn on its MCP server (AI apps settings, or the tray menu).",
+        "Start the ViaLink desktop app and turn on Extensions > MCP server for AI apps.",
     );
   }
   sessionId = res.headers.get("mcp-session-id") ?? sessionId;

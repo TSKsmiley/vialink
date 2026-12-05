@@ -85,9 +85,13 @@ export function checkRequest(
     const auth = req.headers.authorization ?? "";
     const match = /^bearer\s+(.+)$/i.exec(auth.trim());
     if (!match || !sameSecret(match[1], config.token)) {
-      return jsonError(401, "Missing or wrong bearer token (see ViaLink's AI apps settings)", {
-        "www-authenticate": 'Bearer realm="ViaLink"',
-      });
+      return jsonError(
+        401,
+        "Missing or wrong bearer token (see the MCP server extension's settings in ViaLink)",
+        {
+          "www-authenticate": 'Bearer realm="ViaLink"',
+        },
+      );
     }
   }
   if (req.method !== "POST")

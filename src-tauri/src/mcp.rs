@@ -15,8 +15,11 @@
 //!   notification; any other method gets 405.
 //!
 //! A plain HTTP/1.1 handler on std::net, one thread per connection and
-//! `Connection: close`, so the app needs no web server crate. Settings (on or
-//! off, port, token) live in mcp.json in the app's config folder.
+//! `Connection: close`, so the app needs no web server crate. Port and token
+//! live in mcp.json in the app's config folder. On or off is the page's to
+//! say: the server is the "MCP server for AI apps" extension, off by default,
+//! and its switch in the Extensions dialog turns it on (mcp_set_settings), so
+//! the app always starts with the server off until the page asks for it.
 //!
 //! The layout-file commands give the tools' backups and exports a place on
 //! disk (the app's data folder, mcp/backups and mcp/exports) and let them
@@ -152,11 +155,15 @@ fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
 }
 
 impl McpState {
-    /// Loads the settings and starts the server if it is on.
+    /// Loads the settings, with the server off until the page turns it on.
     pub fn start(app: &AppHandle) -> McpState {
+        let settings = Settings {
+            enabled: false,
+            ..load_settings(app)
+        };
         let state = McpState {
             inner: Mutex::new(Inner {
-                settings: load_settings(app),
+                settings,
                 running: None,
                 error: None,
             }),
@@ -240,7 +247,7 @@ impl McpState {
         }
     }
 
-    /// Applies new settings: saves them, restarts the server, updates the tray and the page.
+    /// Applies new settings: saves them, restarts the server and tells the page.
     pub fn apply(&self, app: &AppHandle, settings: Settings) -> Result<Status, String> {
         if settings.enabled && settings.port == 0 {
             return Err("Pick a port from 1 to 65535.".into());
@@ -252,6 +259,10 @@ impl McpState {
         {
             return Err("The token can't contain spaces.".into());
         }
+        if !settings.enabled {
+            // The page stops listening when it turns the server off; it says so again on its next start.
+            self.shared.ready.store(false, Ordering::SeqCst);
+        }
         let status = {
             let mut inner = self.inner.lock().unwrap();
             let changed = inner.settings != settings;
@@ -262,18 +273,8 @@ impl McpState {
             Self::status_of(&inner)
         };
         let saved = save_settings(app, &status.settings);
-        crate::tray::reflect(app, status.settings.enabled);
         let _ = app.emit(STATUS_EVENT, status.clone());
         saved.map(|_| status)
-    }
-
-    /// The tray's switch: turns the server on or off, keeping port and token.
-    pub fn toggle(&self, app: &AppHandle) {
-        let mut settings = self.inner.lock().unwrap().settings.clone();
-        settings.enabled = !settings.enabled;
-        if let Err(e) = self.apply(app, settings) {
-            eprintln!("[mcp] {e}");
-        }
     }
 }
 
@@ -527,7 +528,7 @@ fn handle(request: Request, config: &Config, shared: &Shared) -> Reply {
         if !given.is_some_and(|token| same_secret(token, &config.token)) {
             let mut reply = json_error(
                 401,
-                "Missing or wrong bearer token (see ViaLink's AI apps settings)",
+                "Missing or wrong bearer token (see the MCP server extension's settings in ViaLink)",
             );
             reply
                 .headers

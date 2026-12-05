@@ -4,7 +4,7 @@
 // is active on the connected board.
 
 import type { ComponentType } from "react";
-import { BUILTIN_EXTENSIONS } from "../../core/extensions/index.ts";
+import { APP_LEVEL_EXTENSIONS, BUILTIN_EXTENSIONS } from "../../core/extensions/index.ts";
 import type { BrowserStorage } from "../../core/extensions/state.ts";
 import type { DeviceContext, KeyboardExtension } from "../../core/extensions/types.ts";
 import {
@@ -207,23 +207,51 @@ export function keyInspectorTabs(keyboard: Keyboard) {
 }
 
 // ── Enabled/disabled setting (per browser) ──────────────────────────────────
+// Extensions are on unless switched off, except those whose manifest says
+// defaultOff (the MCP server): those are off until switched on, so the saved
+// setting keeps both the ones switched off and the default-off ones switched on.
 
 // Old project name (vial-ts), kept so existing settings carry over.
 const STORAGE_KEY = "vial-ts.disabledExtensions";
+const TURNED_ON_DEFAULT_OFF_KEY = "vialink.enabledDefaultOffExtensions";
 
-export function loadDisabledExtensions(): Set<string> {
+/** Ids of every built-in extension (keyboard and app-level) that is off until switched on. */
+export function defaultOffIds(
+  extensions: readonly { id: string; defaultOff?: boolean }[] = [
+    ...BUILTIN_EXTENSIONS,
+    ...APP_LEVEL_EXTENSIONS,
+  ],
+): string[] {
+  return extensions.filter((e) => e.defaultOff).map((e) => e.id);
+}
+
+function loadIds(key: string): string[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     const ids = raw ? (JSON.parse(raw) as unknown) : [];
-    return new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
+    return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
   } catch {
-    return new Set();
+    return [];
   }
 }
 
-export function saveDisabledExtensions(ids: Set<string>): void {
+export function loadDisabledExtensions(defaultOff: readonly string[] = defaultOffIds()): Set<string> {
+  const disabled = new Set(loadIds(STORAGE_KEY));
+  const turnedOn = new Set(loadIds(TURNED_ON_DEFAULT_OFF_KEY));
+  for (const id of defaultOff) {
+    if (turnedOn.has(id)) disabled.delete(id);
+    else disabled.add(id);
+  }
+  return disabled;
+}
+
+export function saveDisabledExtensions(
+  ids: ReadonlySet<string>,
+  defaultOff: readonly string[] = defaultOffIds(),
+): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([...ids]));
+    localStorage.setItem(TURNED_ON_DEFAULT_OFF_KEY, JSON.stringify(defaultOff.filter((id) => !ids.has(id))));
   } catch {
     // Storage blocked (private window etc.): the setting lasts for this page only.
   }
