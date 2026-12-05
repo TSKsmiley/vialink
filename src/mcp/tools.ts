@@ -5,9 +5,11 @@
 // one RequestQueue, with the same validation, unlock checks and undo history
 // as the app; each one is a single undo step (undo_last reverts it).
 // Keycodes are QMK expressions parsed by the core's KeycodeTable.
+//
+// The tools know nothing of where they run: the keyboard, backups and files
+// come from a ToolHost (host.ts), so this file imports neither Node nor the
+// DOM. In the desktop app the host is the keyboard open in ViaLink.
 
-import { readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
 import { combosOf, describeCombo, type ComboEntry } from "../core/extensions/combos.api.ts";
 import { keyOverridesOf } from "../core/extensions/key-overrides.api.ts";
 import { layerNamesOf } from "../core/extensions/layerNames.api.ts";
@@ -24,8 +26,8 @@ import { clearLayer, planPaste, snapshotLayer, swapLayers } from "../core/layers
 import { runUnlock } from "../core/unlock.ts";
 import { planLayoutRestore, readLayoutFile, saveVialink, type LayoutRestorePlan } from "../core/vialink.ts";
 import { applyVilRestore, parseVil, planVilRestore, saveVil } from "../core/vil.ts";
-import { ToolError, type Tool } from "./server.ts";
-import { APP_VERSION, type Session } from "./session.ts";
+import { slug, stamp, unlockKeys, type SavedLayout, type ToolHost } from "./host.ts";
+import { ToolError, type Tool } from "./protocol.ts";
 
 // ── Schemas ────────────────────────────────────────────────────────────────
 
@@ -282,12 +284,6 @@ function describeOp(kb: Keyboard, op: LayoutRestorePlan["ops"][number]): string 
   return op.description;
 }
 
-function expandPath(p: string): string {
-  const home = process.env.HOME ?? "";
-  const expanded = p.startsWith("~/") ? home + p.slice(1) : p;
-  return isAbsolute(expanded) ? expanded : resolve(expanded);
-}
-
 // ── The tools ──────────────────────────────────────────────────────────────
 
 const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -304,29 +300,18 @@ const DESTRUCTIVE = {
   openWorldHint: false,
 } as const;
 
-export function makeTools(session: Session): Tool[] {
-  const open = (args: Record<string, unknown>) => session.keyboard(keyboardArg(args));
+export function makeTools(host: ToolHost): Tool[] {
+  const open = (args: Record<string, unknown>) => host.keyboard(keyboardArg(args));
+  const files = (kb: Keyboard) => ({ vil: saveVil(kb), vialink: saveVialink(kb, { app: host.appName }) });
 
   return [
     {
       name: "list_keyboards",
       description:
-        "List the Vial keyboards connected to this computer (raw-HID interfaces): name, device path, USB VID:PID, VIA and Vial protocol versions, and whether the keyboard is locked. Start here; pass a path as `keyboard` to other tools when several are connected.",
+        "List the Vial keyboards ViaLink sees: name, device path, USB VID:PID, VIA and Vial protocol versions, whether it is locked, and which one is open in ViaLink (the tools act on that one). Start here.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: { title: "List keyboards", ...READ },
-      run: async () => {
-        const devices = session.devices();
-        const keyboards = [];
-        for (const d of devices) keyboards.push(await session.probe(d));
-        return {
-          keyboards,
-          ...(keyboards.length === 0
-            ? {
-                hint: "No raw-HID keyboard found. Check it is plugged in and that this user can open /dev/hidraw* (Vial's udev rule).",
-              }
-            : {}),
-        };
-      },
+      run: () => host.listKeyboards(),
     },
     {
       name: "get_keyboard_info",
@@ -365,7 +350,7 @@ export function makeTools(session: Session): Tool[] {
           lighting: kb.capabilities.lighting,
           locked: !status.unlocked,
           insecure_firmware: kb.insecure || undefined,
-          unlock_keys: (await session.unlockKeys(kb)).map((k) => k.description),
+          unlock_keys: (await unlockKeys(kb)).map((k) => k.description),
           undo: kb.history.nextUndo?.label ?? null,
           redo: kb.history.nextRedo?.label ?? null,
         };
@@ -557,8 +542,7 @@ export function makeTools(session: Session): Tool[] {
     },
     {
       name: "export_vil",
-      description:
-        "Save the keyboard's current layout as a .vil file (readable by desktop Vial and ViaLink), plus a .vialink file next to it that also keeps ViaLink-only data such as layer names. Saves under ~/.local/share/vialink-mcp/exports/ unless `path` is given. Set include_content to also return the .vil text.",
+      description: `Save the keyboard's current layout as a .vil file (readable by desktop Vial and ViaLink), plus a .vialink file next to it that also keeps ViaLink-only data such as layer names. Saves in ${host.dataFolder}, exports/, unless \`path\` is given. Set include_content to also return the .vil text.`,
       inputSchema: schema({
         path: { type: "string", description: "Where to write the .vil (absolute, or ~/…). Optional." },
         include_content: { type: "boolean", description: "Also return the .vil JSON text." },
@@ -572,15 +556,23 @@ export function makeTools(session: Session): Tool[] {
       },
       run: async (args) => {
         const { kb } = await open(args);
-        let files: { vil: string; vialink: string };
-        if (typeof args.path === "string" && args.path) {
-          const vil = expandPath(args.path.endsWith(".vil") ? args.path : `${args.path}.vil`);
-          const vialink = vil.replace(/\.vil$/, ".vialink");
-          writeFileSync(vil, saveVil(kb));
-          writeFileSync(vialink, saveVialink(kb, { app: `vialink-mcp ${APP_VERSION}` }));
-          files = { vil, vialink };
-        } else files = session.saveLayout(kb, "exports");
-        return { saved: files, ...(args.include_content ? { content: saveVil(kb) } : {}) };
+        const { vil, vialink } = files(kb);
+        let saved: SavedLayout;
+        try {
+          saved =
+            typeof args.path === "string" && args.path
+              ? await host.writeLayout(
+                  args.path.endsWith(".vil") ? args.path : `${args.path}.vil`,
+                  vil,
+                  vialink,
+                )
+              : await host.saveLayout("exports", `${stamp()}_${slug(kb.name)}`, vil, vialink);
+        } catch (err) {
+          throw new ToolError(
+            `Could not save the layout: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        return { saved, ...(args.include_content ? { content: vil } : {}) };
       },
     },
 
@@ -611,11 +603,11 @@ export function makeTools(session: Session): Tool[] {
         const { row, col } = resolvePosition(kb, args);
         const code = parseKeycode(kb, args.keycode);
         const before = keyInfo(kb, kb.getKey(layer, row, col) ?? 0);
-        const { backup } = await session.write(kb, conn, {}, () => kb.setKey(layer, row, col, code));
+        const { backup } = await conn.guard.run(kb, {}, () => kb.setKey(layer, row, col, code));
         return withBackup(
           { layer, row, col, before, after: keyInfo(kb, kb.getKey(layer, row, col) ?? 0) },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
@@ -657,7 +649,7 @@ export function makeTools(session: Session): Tool[] {
         });
         const before = plan.map((p) => keyInfo(kb, kb.getKey(p.layer, p.row, p.col) ?? 0));
         const label = typeof args.label === "string" && args.label ? args.label : `Set ${plan.length} keys`;
-        const { backup } = await session.write(kb, conn, {}, () =>
+        const { backup } = await conn.guard.run(kb, {}, () =>
           kb.history.atomic(label, async () => {
             for (const p of plan) await kb.setKey(p.layer, p.row, p.col, p.code);
           }),
@@ -673,7 +665,7 @@ export function makeTools(session: Session): Tool[] {
             })),
           },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
@@ -691,7 +683,7 @@ export function makeTools(session: Session): Tool[] {
         checkLayer(kb, to);
         if (from === to) throw new ToolError("from and to are the same layer.");
         const plan = planPaste(kb, snapshotLayer(kb, from), to, "replace", true);
-        const { backup } = await session.write(kb, conn, { confirm: args.confirm === true }, async () => {
+        const { backup } = await conn.guard.run(kb, { confirm: args.confirm === true }, async () => {
           const ext = await shareData(kb, from);
           const event = {
             source: "copy",
@@ -717,7 +709,7 @@ export function makeTools(session: Session): Tool[] {
               : {}),
           },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
@@ -732,10 +724,10 @@ export function makeTools(session: Session): Tool[] {
         const b = int(args, "b");
         checkLayer(kb, a);
         checkLayer(kb, b);
-        const { backup } = await session.write(kb, conn, { confirm: args.confirm === true }, () =>
+        const { backup } = await conn.guard.run(kb, { confirm: args.confirm === true }, () =>
           swapLayers(kb, a, b, `Swap layers ${a} and ${b}`),
         );
-        return withBackup({ swapped: [a, b] }, backup, session.takeNotices(conn));
+        return withBackup({ swapped: [a, b] }, backup, conn.guard.takeNotices());
       },
     },
     {
@@ -748,10 +740,10 @@ export function makeTools(session: Session): Tool[] {
         const { kb, conn } = await open(args);
         const layer = int(args, "layer");
         checkLayer(kb, layer);
-        const { backup } = await session.write(kb, conn, { confirm: args.confirm === true }, () =>
+        const { backup } = await conn.guard.run(kb, { confirm: args.confirm === true }, () =>
           clearLayer(kb, layer, `Clear layer ${layer}`),
         );
-        return withBackup({ cleared: layer }, backup, session.takeNotices(conn));
+        return withBackup({ cleared: layer }, backup, conn.guard.takeNotices());
       },
     },
     {
@@ -787,11 +779,11 @@ export function makeTools(session: Session): Tool[] {
           onTapHold: field("on_tap_hold", before.onTapHold),
           tappingTerm: int(args, "tapping_term_ms", true) ?? before.tappingTerm,
         };
-        const { backup } = await session.write(kb, conn, {}, () => td.set(index, entry));
+        const { backup } = await conn.guard.run(kb, {}, () => td.set(index, entry));
         return withBackup(
           { index, before: td.describe(before), after: td.describe({ ...td.get(index) }) },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
@@ -821,11 +813,11 @@ export function makeTools(session: Session): Tool[] {
         while (keys.length < 4) keys.push(0);
         const entry = [...keys, parseKeycode(kb, args.output, "output")] as ComboEntry;
         const before = describeCombo(kb.keycodes, combos.get(index));
-        const { backup } = await session.write(kb, conn, {}, () => combos.set(index, entry));
+        const { backup } = await conn.guard.run(kb, {}, () => combos.set(index, entry));
         return withBackup(
           { index, before, after: describeCombo(kb.keycodes, combos.get(index)) },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
@@ -877,7 +869,7 @@ export function makeTools(session: Session): Tool[] {
             `The macros would need ${data.length} bytes; this keyboard has ${macros.memory}. Shorten them.`,
           );
         }
-        const { backup } = await session.write(kb, conn, {}, () => macros.writeBuffer(data));
+        const { backup } = await conn.guard.run(kb, {}, () => macros.writeBuffer(data));
         return withBackup(
           {
             index,
@@ -886,7 +878,7 @@ export function makeTools(session: Session): Tool[] {
             memory: { used_bytes: macros.buffer.length, total_bytes: macros.memory },
           },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
@@ -906,8 +898,8 @@ export function makeTools(session: Session): Tool[] {
         const layer = int(args, "layer");
         checkLayer(kb, layer);
         const before = names.get(layer);
-        const { backup } = await session.write(kb, conn, {}, () => names.set(layer, str(args, "name")));
-        return withBackup({ layer, before, after: names.get(layer) }, backup, session.takeNotices(conn));
+        const { backup } = await conn.guard.run(kb, {}, () => names.set(layer, str(args, "name")));
+        return withBackup({ layer, before, after: names.get(layer) }, backup, conn.guard.takeNotices());
       },
     },
     {
@@ -930,12 +922,12 @@ export function makeTools(session: Session): Tool[] {
         let source = "layout";
         if (typeof args.content === "string" && args.content) text = args.content;
         else if (typeof args.path === "string" && args.path) {
-          const p = expandPath(args.path);
-          source = p.split("/").pop() ?? p;
           try {
-            text = readFileSync(p, "utf8");
+            ({ text, name: source } = await host.readLayout(args.path));
           } catch (err) {
-            throw new ToolError(`Cannot read ${p}: ${err instanceof Error ? err.message : String(err)}`);
+            throw new ToolError(
+              `Cannot read ${args.path}: ${err instanceof Error ? err.message : String(err)}`,
+            );
           }
         } else throw new ToolError("Give path or content.");
         let plan: LayoutRestorePlan;
@@ -965,21 +957,21 @@ export function makeTools(session: Session): Tool[] {
           );
         }
         if (plan.ops.length === 0) return { ...summary, result: "The keyboard already matches this layout." };
-        const { backup } = await session.write(kb, conn, {}, async () => {
+        const { backup } = await conn.guard.run(kb, {}, async () => {
           await applyVilRestore(kb, plan, undefined, `Load ${source}`);
           plan.afterApply();
         });
         return withBackup(
           { ...summary, result: `Wrote ${plan.ops.length} changes.` },
           backup,
-          session.takeNotices(conn),
+          conn.guard.takeNotices(),
         );
       },
     },
     {
       name: "undo_last",
       description:
-        "Undo the most recent change made in this server session (one set_key, set_keys batch, layer operation, tap dance, combo, macro, rename or file load). Repeat to go further back. Only covers changes made through this server since it started.",
+        "Undo the most recent change in ViaLink's undo history: a change made through these tools (one set_key, set_keys batch, layer operation, tap dance, combo, macro, rename or file load) or one the user made in ViaLink's window. Repeat to go further back. get_keyboard_info shows what undo and redo would do.",
       inputSchema: schema({}),
       annotations: {
         title: "Undo",
@@ -990,8 +982,8 @@ export function makeTools(session: Session): Tool[] {
       },
       run: async (args) => {
         const { kb, conn } = await open(args);
-        if (!kb.history.canUndo) return "Nothing to undo in this session.";
-        const { result } = await session.write(kb, conn, {}, () => kb.history.undo());
+        if (!kb.history.canUndo) return "Nothing to undo.";
+        const { result } = await conn.guard.run(kb, {}, () => kb.history.undo());
         return {
           undone: result?.label ?? null,
           next_undo: kb.history.nextUndo?.label ?? null,
@@ -1013,7 +1005,7 @@ export function makeTools(session: Session): Tool[] {
       run: async (args) => {
         const { kb, conn } = await open(args);
         if (!kb.history.canRedo) return "Nothing to redo.";
-        const { result } = await session.write(kb, conn, {}, () => kb.history.redo());
+        const { result } = await conn.guard.run(kb, {}, () => kb.history.redo());
         return { redone: result?.label ?? null, next_undo: kb.history.nextUndo?.label ?? null };
       },
     },
@@ -1031,7 +1023,7 @@ export function makeTools(session: Session): Tool[] {
       },
       run: async (args) => {
         const { kb } = await open(args);
-        const keys = await session.unlockKeys(kb);
+        const keys = await unlockKeys(kb);
         if (await kb.isUnlocked()) return "The keyboard is already unlocked.";
         const seconds = int(args, "timeout_seconds", true) ?? 30;
         const ok = await runUnlock(kb.queue, {

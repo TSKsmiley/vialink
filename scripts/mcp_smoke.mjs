@@ -1,26 +1,66 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A scripted MCP session against the bundled server and the demo keyboard
-// (simulated KLOR), no hardware needed: initialize, tools/list, reads, a
-// write with its automatic backup, undo, batch writes, tap dance, combo,
-// macro, layer name, .vil export and load, and the locked-board error.
-// `pnpm mcp:smoke` runs it after `pnpm mcp:bundle`; exits 1 on a failure.
+// A scripted MCP session against the test server (src/mcp/devserver.ts, the
+// demo keyboard, a simulated KLOR), no hardware or desktop app needed. It
+// bundles the server, starts it on a free port, and talks to it the two ways
+// AI apps do: through the stdio bridge (plugin/vialink/bridge/) for the tool
+// checks (initialize, tools/list, reads, a write with its automatic backup,
+// undo, batch writes, tap dance, combo, macro, layer name, .vil export and
+// load, and the locked-board error), and over HTTP directly for the
+// endpoint's rules (Host, Origin, token, 202, 405, 404).
+// `pnpm mcp:smoke` runs it; exits 1 on a failure.
 //
 //   node scripts/mcp_smoke.mjs [--verbose]
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const server = join(root, "plugin/vialink/server/vialink-mcp.mjs");
+const bundle = join(tmpdir(), `vialink-mcp-dev-${process.pid}.mjs`);
+const bridge = join(root, "plugin/vialink/bridge/vialink-mcp-bridge.mjs");
 const verbose = process.argv.includes("--verbose");
 let failures = 0;
 
-function start(args) {
+execFileSync(process.execPath, [join(root, "scripts/bundle_mcp.mjs"), "--out", bundle], {
+  stdio: verbose ? "inherit" : "ignore",
+});
+
+/** Starts the test server on a free port; resolves with its URL. */
+function startServer(args) {
   const dataDir = mkdtempSync(join(tmpdir(), "vialink-mcp-"));
-  const child = spawn(process.execPath, [server, ...args, "--data-dir", dataDir], {
+  const child = spawn(process.execPath, [bundle, "--port", "0", "--data-dir", dataDir, ...args], {
+    stdio: ["ignore", "pipe", verbose ? "inherit" : "ignore"],
+  });
+  return new Promise((resolveStart, reject) => {
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      const nl = out.indexOf("\n");
+      if (nl < 0) return;
+      const { url } = JSON.parse(out.slice(0, nl));
+      resolveStart({
+        url,
+        stop: () =>
+          new Promise((done) => {
+            child.on("exit", () => {
+              rmSync(dataDir, { recursive: true, force: true });
+              done();
+            });
+            child.kill("SIGTERM");
+          }),
+      });
+    });
+    child.on("exit", (code) => reject(new Error(`the test server exited (${code})`)));
+  });
+}
+
+/** A client session through the stdio bridge. */
+async function start(args = [], { token } = {}) {
+  const server = await startServer([...args, ...(token ? ["--token", token] : [])]);
+  const child = spawn(process.execPath, [bridge, "--url", server.url, ...(token ? ["--token", token] : [])], {
     stdio: ["pipe", "pipe", verbose ? "inherit" : "ignore"],
   });
   let buffer = "";
@@ -59,13 +99,10 @@ function start(args) {
   const notify = (method) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n");
   const stop = () =>
     new Promise((resolve) => {
-      child.on("exit", () => {
-        rmSync(dataDir, { recursive: true, force: true });
-        resolve();
-      });
+      child.on("exit", () => void server.stop().then(resolve));
       child.stdin.end();
     });
-  return { rpc, call, notify, stop, dataDir };
+  return { rpc, call, notify, stop, url: server.url };
 }
 
 function check(what, ok, detail = "") {
@@ -78,7 +115,7 @@ const keyAt = (layout, layer, row, col) =>
 
 // ── An unlocked demo board ──
 {
-  const s = start(["--demo-only"]);
+  const s = await start();
   const init = await s.rpc("initialize", {
     protocolVersion: "2025-06-18",
     capabilities: {},
@@ -241,7 +278,7 @@ const keyAt = (layout, layer, row, col) =>
 
 // ── A locked demo board ──
 {
-  const s = start(["--demo-only", "--demo=locked"]);
+  const s = await start(["--locked"]);
   await s.rpc("initialize", {
     protocolVersion: "2025-03-26",
     capabilities: {},
@@ -266,5 +303,84 @@ const keyAt = (layout, layer, row, col) =>
   await s.stop();
 }
 
+// ── The HTTP endpoint's rules ──
+{
+  const server = await startServer(["--token", "s3cret"]);
+  const { port } = new URL(server.url);
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
+  const post = (headers = {}, payload = body, url = server.url) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer s3cret", ...headers },
+      body: payload,
+    });
+  const ok = await post();
+  check("POST with the token: 200 JSON", ok.status === 200 && (await ok.json()).result !== undefined);
+  check("no token: 401", (await post({ authorization: "" })).status === 401);
+  check("wrong token: 401", (await post({ authorization: "Bearer nope" })).status === 401);
+  check("a web page's Origin: 403", (await post({ origin: "https://example.com" })).status === 403);
+  check(
+    "the server's own Origin is fine",
+    (await post({ origin: `http://127.0.0.1:${port}` })).status === 200,
+  );
+  // fetch won't send a forged Host; node:http can.
+  const { request } = await import("node:http");
+  const forged = await new Promise((done) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/mcp",
+        method: "POST",
+        headers: {
+          host: `evil.example:${port}`,
+          authorization: "Bearer s3cret",
+          "content-type": "application/json",
+        },
+      },
+      (res) => {
+        res.resume();
+        done(res.statusCode);
+      },
+    );
+    req.end(body);
+  });
+  check("a rebinding Host (evil.example): 403", forged === 403, forged);
+  const note = await post({}, JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+  check("a notification: 202, no body", note.status === 202 && (await note.text()) === "");
+  const get = await fetch(server.url, { headers: { authorization: "Bearer s3cret" } });
+  check("GET (no SSE stream): 405", get.status === 405 && get.headers.get("allow") === "POST");
+  check("another path: 404", (await post({}, body, server.url.replace("/mcp", "/other"))).status === 404);
+  const parse = await post({}, "{not json");
+  check("bad JSON: a JSON-RPC parse error", (await parse.json()).error?.code === -32700);
+  await server.stop();
+}
+
+// ── The bridge with a token, and with ViaLink not running ──
+{
+  const s = await start([], { token: "t0ken" });
+  const init = await s.rpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "smoke" },
+  });
+  check("the bridge passes the token", init.result?.serverInfo?.name === "vialink", JSON.stringify(init));
+  await s.stop();
+  const dead = spawn(process.execPath, [bridge, "--url", "http://127.0.0.1:9/mcp"], {
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const answer = await new Promise((done) => {
+    dead.stdout.setEncoding("utf8");
+    dead.stdout.once("data", (line) => done(JSON.parse(line)));
+    dead.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" }) + "\n");
+  });
+  check(
+    "with ViaLink not running, the bridge says how to start it",
+    answer.id === 7 && /Start the ViaLink desktop app/.test(answer.error?.message ?? ""),
+    JSON.stringify(answer),
+  );
+}
+
+rmSync(bundle, { force: true });
 console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

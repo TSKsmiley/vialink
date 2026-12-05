@@ -18,7 +18,7 @@
     "keycodes:dump": "python3 -I scripts/dump_keycodes.py",
     "keymaps:dump": "python3 -I scripts/dump_keymaps.py",
     "vial:dump": "sh -c 'python3 -I scripts/dump_keycodes.py \"$0\" && python3 -I scripts/dump_keymaps.py \"$0\"'",
-    "mcp:bundle": "node scripts/bundle_mcp.mjs",
+    "mcp:dev": "node scripts/bundle_mcp.mjs && node node_modules/.cache/vialink-mcp/devserver.mjs",
     "mcp:smoke": "node scripts/mcp_smoke.mjs"
   },
   "dependencies": {
