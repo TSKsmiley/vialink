@@ -30,8 +30,8 @@ Vial keeps macros, and some other settings, locked until the user holds the unlo
 
 ## Errors
 
-- **The connector can't connect / "Cannot reach ViaLink"**: the ViaLink desktop app has to be running with its MCP server on (More menu > "AI apps (MCP server)…", or the tray icon's "MCP server for AI apps"). Download: https://github.com/tsksmiley/vialink/releases.
-- **401 / wrong token**: the user set a token in ViaLink's AI apps settings; the connector needs the same one.
+- **The connector can't connect / "Cannot reach ViaLink"**: the ViaLink desktop app has to be running with its MCP server on (Extensions > ViaLink app > "MCP server for AI apps", off by default). Download: https://github.com/tsksmiley/vialink/releases.
+- **401 / wrong token**: the user set a token in the MCP server extension's settings in ViaLink; the connector needs the same one.
 - **No keyboard found / permission denied** (Linux): the user needs Vial's udev rule so ViaLink can open the keyboard (https://get.vial.today/manual/linux-udev.html), then has to unplug and replug the keyboard.
 - **Another keyboard is open**: the tools only use the keyboard open in ViaLink; the user switches in ViaLink's window.
 - **Keyboard disconnected**: ask the user to replug it, then call `list_keyboards` again.

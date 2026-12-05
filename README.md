@@ -215,6 +215,10 @@ website at <https://vialink.dev/docs/extensions.html>; this is the short version
 6. **Public API**: anything other code outside the extension folders may use goes in
    `<id>.api.ts`. ESLint stops code outside `src/core/extensions/` and `src/app/extensions/` from
    importing an extension module itself, and stops timers in extension code.
+7. **App-level extensions** (features of the app, not of a keyboard, such as the MCP server):
+   `group: "app"` with `platforms` and optionally `defaultOff`, in `APP_LEVEL_EXTENSIONS`; never
+   probed. The UI part's `run(ctx)` starts it while switched on and `settings` is its view
+   (`src/app/extensions/appLevel.tsx`).
 
 `manifest.test.ts` checks every built-in manifest (known ids, no dependency cycles, prefixed
 ids, hook dependencies, groups).
@@ -228,10 +232,11 @@ keymap, layers, layer names, tap dance, combos, macros, key overrides, QMK setti
 to the keyboard, show up live in the window and go into its undo history, so ViaLink and the AI
 never fight over the device.
 
-Turn it on in More menu > **AI apps (MCP server)…**, or with the tray icon's **MCP server for AI
-apps**. While it is on, closing the window keeps ViaLink running in the tray (on Linux the tray
-needs `libayatana-appindicator3-1`; without it, closing quits as before). The dialog sets the port
-and an optional token and shows what to paste into each client.
+It is an extension, off by default and in the desktop app only (the website lists it as needing
+the desktop app): turn on **MCP server for AI apps** under Extensions > ViaLink app. While it is
+on, closing the window keeps ViaLink running in the tray (Open ViaLink, Quit ViaLink; on Linux the
+tray needs `libayatana-appindicator3-1`; without it, closing quits as before). Its **Settings…**
+set the port and an optional token and show what to paste into each client.
 
 - **Endpoint**: `http://127.0.0.1:8425/mcp`, Streamable HTTP, POST only (no SSE stream, no
   sessions). The port is configurable.
@@ -276,7 +281,8 @@ a copy to its data folder, `mcp/vialink-mcp-bridge.mjs`):
 
 How it fits together: `src-tauri/src/mcp.rs` serves HTTP and hands each JSON-RPC message to the
 page as an event; `src/app/mcp/` answers it with the tools on the open keyboard
-(`appHost.ts`, `bridge.ts`). The tools (`src/mcp/tools.ts`), JSON-RPC (`protocol.ts`) and HTTP
+(`appHost.ts`, `bridge.ts`). The extension (`src/core/extensions/mcp-server.ts`,
+`src/app/extensions/mcp-serverUi.tsx`) starts both when switched on and stops them when off. The tools (`src/mcp/tools.ts`), JSON-RPC (`protocol.ts`) and HTTP
 rules (`http.ts`) are plain TypeScript with no Node or DOM. For development, `pnpm mcp:dev` serves
 them on the demo keyboard from Node (`src/mcp/devserver.ts`, bundled by `scripts/bundle_mcp.mjs`),
 and `pnpm mcp:smoke` runs a scripted session against it through the bridge and checks the HTTP

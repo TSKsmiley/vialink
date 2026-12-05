@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Wires the desktop app's MCP server to App.tsx: starts the bridge, keeps
-// the host (appHost.ts) on the keyboard that is open, and lets a tool open a
-// keyboard through the app's own connect flow when none is.
+// Wires the desktop app's MCP server to App.tsx: keeps the host
+// (appHost.ts) on the keyboard that is open, and lets a tool open a keyboard
+// through the app's own connect flow when none is. Starting and stopping the
+// server and its bridge is the "MCP server for AI apps" extension's
+// (src/app/extensions/mcp-serverUi.tsx), switched in the Extensions dialog.
 
 import { useEffect, useRef } from "react";
 import type { Keyboard } from "../../core/keyboard.ts";
@@ -9,7 +11,6 @@ import type { NativeKeyboard } from "../../core/transport/native.ts";
 import { ToolError } from "../../mcp/protocol.ts";
 import type { ConnectTarget } from "../connection.ts";
 import { appMcpHost } from "./appHost.ts";
-import { startMcpBridge } from "./bridge.ts";
 
 export function useMcpServer(options: {
   /** False in the browser: there is no server there. */
@@ -25,11 +26,6 @@ export function useMcpServer(options: {
   list: () => Promise<NativeKeyboard[]>;
 }) {
   const { enabled, keyboard, path, idle, busy, start, list } = options;
-
-  useEffect(() => {
-    if (!enabled) return;
-    return startMcpBridge(appMcpHost);
-  }, [enabled]);
 
   useEffect(() => {
     appMcpHost.setKeyboard(keyboard, path);

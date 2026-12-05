@@ -22,6 +22,7 @@ anything running in the page has full WebHID access.
 - [Saving to files](#saving-to-files)
 - [The UI part](#the-ui-part)
 - [Public API (`*.api.ts`)](#public-api-apits)
+- [App-level extensions](#app-level-extensions)
 - [Rules ESLint and tests enforce](#rules-eslint-and-tests-enforce)
 - [Testing](#testing)
 - [Checklist](#checklist)
@@ -136,6 +137,7 @@ A `KeyboardExtension<State>` (`src/core/extensions/types.ts`) has:
 | `requires`, `optional`, `conflicts`, `provides` | The manifest; see [Manifest](#manifest-dependencies-services-conflicts).                                       |
 | `hooks`                                         | Handlers for hook points; see [Hooks](#hooks).                                                                 |
 | `vil`, `saves`, `layoutFile`                    | File support; see [Saving to files](#saving-to-files).                                                         |
+| `defaultOff`                                    | `true`: off until the user switches it on in the Extensions dialog (on by default otherwise).                  |
 
 ### Groups: what an extension may send
 
@@ -362,6 +364,26 @@ Code outside `src/core/extensions/` and `src/app/extensions/` never imports an e
 Anything it may use (hook points, their event types, operations other code starts) goes in
 `<id>.api.ts`, next to the extension. `layer-sharing.api.ts` is the example: the keymap view starts
 pastes through `pasteLayer`, and layer names handles `paste` and `shareText`.
+
+## App-level extensions
+
+Some features belong to the app, not to a keyboard: the desktop app's MCP server must run with no
+keyboard open, so an AI app can open one. Those are `AppLevelExtension`s (`group: "app"`), listed
+in `APP_LEVEL_EXTENSIONS` and shown in the Extensions dialog under **ViaLink app**.
+
+- **Core part** (`src/core/extensions/<id>.ts`): the manifest only: `id`, `name`, `description`,
+  `group: "app"`, `platforms` (`"web"`, `"desktop"`; elsewhere the dialog shows it as unavailable,
+  e.g. "Needs the ViaLink desktop app.") and optionally `defaultOff`. It is never probed and has
+  no board, keymap or device access; the switch alone decides whether it runs.
+- **UI part** (`src/app/extensions/<id>Ui.tsx`, listed in `APP_LEVEL_UI` in `appLevel.tsx`):
+  `run(ctx)` is called while it is switched on and available, with or without a keyboard, and
+  returns the function that stops it; `settings.Component` is a view the dialog opens with
+  **Settings…**, whether the extension is on or off. Both get an app-level `ctx`: `platform`,
+  `schedule` (tasks owned by the extension, stopped with it) and `notify`.
+
+`src/core/extensions/mcp-server.ts` and `src/app/extensions/mcp-serverUi.tsx` are the example.
+`manifest.test.ts` checks that app-level ids don't clash with keyboard extensions' and that each
+runs on some platform.
 
 ## Rules ESLint and tests enforce
 

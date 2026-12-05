@@ -5,7 +5,9 @@
 // (src/mcp/tools.ts) on the app's keyboard (appHost.ts), and `mcp_respond`
 // takes the answer back to the HTTP request that is waiting for it.
 // Settings and status: `mcp_status`, `mcp_set_settings` and the
-// `mcp-status` event (McpSettingsDialog.tsx).
+// `mcp-status` event. The "MCP server for AI apps" extension
+// (src/app/extensions/mcp-serverUi.tsx) turns the server on and off and
+// draws its settings.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -31,6 +33,11 @@ export interface McpStatus {
 
 export const getMcpStatus = () => invoke<McpStatus>("mcp_status");
 export const setMcpSettings = (settings: McpSettings) => invoke<McpStatus>("mcp_set_settings", { settings });
+/** Turns the server on or off, keeping its port and token. */
+export async function setMcpServerOn(on: boolean): Promise<McpStatus> {
+  const { settings } = await getMcpStatus();
+  return setMcpSettings({ ...settings, enabled: on });
+}
 /** Where the stdio bridge script was put (the app's data folder). */
 export const mcpBridgeScript = () => invoke<string>("mcp_bridge_script");
 
@@ -38,10 +45,12 @@ export const mcpBridgeScript = () => invoke<string>("mcp_bridge_script");
 export function onMcpStatus(cb: (status: McpStatus) => void): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
-  void listen<McpStatus>("mcp-status", (event) => cb(event.payload)).then((stop) => {
-    if (stopped) stop();
-    else unlisten = stop;
-  });
+  void listen<McpStatus>("mcp-status", (event) => cb(event.payload))
+    .then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    })
+    .catch((err: unknown) => log("no status events:", err));
   return () => {
     stopped = true;
     unlisten?.();

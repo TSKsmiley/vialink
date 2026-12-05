@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LoadProgress } from "../core/keyboard.ts";
 import type { NativeKeyboard } from "../core/transport/native.ts";
 import type { DeviceInfo } from "../core/transport/types.ts";
@@ -23,6 +23,7 @@ import { Editor } from "./components/Editor.tsx";
 import { ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { ExtensionOverlays } from "./extensions/ExtensionSlot.tsx";
 import { ExtensionsDialog } from "./components/ExtensionsDialog.tsx";
+import { useAppLevelExtensions } from "./extensions/appLevel.tsx";
 import { UnlockDialog } from "./components/UnlockDialog.tsx";
 import { VilControls } from "./components/VilControls.tsx";
 import {
@@ -43,7 +44,6 @@ import { UndoToast } from "./shell/UndoToast.tsx";
 import { UpdateNotice } from "./shell/UpdateNotice.tsx";
 import { useHistory } from "./shell/useHistory.ts";
 import { DEMO_PATH } from "./mcp/appHost.ts";
-import { McpSettingsDialog } from "./mcp/McpSettingsDialog.tsx";
 import { useMcpServer } from "./mcp/useMcpServer.ts";
 import { docsUrl, GITHUB_PROJECT } from "./docs.ts";
 import { ConnectScreen, type AvailableKeyboard } from "./shell/ConnectScreen.tsx";
@@ -69,7 +69,6 @@ export function App() {
   /** A layout restore from the Layouts menu is writing to the board. */
   const [restoring, setRestoring] = useState(false);
   const [showExtensions, setShowExtensions] = useState(false);
-  const [showAiApps, setShowAiApps] = useState(false);
   /** The open keyboard's device path (the demo's is DEMO_PATH), for the MCP tools. */
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [disabledExtensions, setDisabledExtensions] = useState(loadDisabledExtensions);
@@ -211,7 +210,11 @@ export function App() {
   const kb = status.kind === "connected" ? status.connection.keyboard : null;
   useKeyboardLayoutLabels(kb);
   const history = useHistory(kb, setError);
-  // AI apps reach this keyboard through the desktop app's MCP server (src-tauri/src/mcp.rs).
+  // App-level extensions (the MCP server) run while switched on, with or without a keyboard.
+  const appNotify = useMemo(() => ({ info: setNotice, error: setError }), []);
+  useAppLevelExtensions(disabledExtensions, appNotify);
+  // AI apps reach this keyboard through the desktop app's MCP server (src-tauri/src/mcp.rs),
+  // the "MCP server for AI apps" extension.
   useMcpServer({
     enabled: desktop,
     keyboard: kb,
@@ -266,7 +269,6 @@ export function App() {
           showLog={showLog}
           onToggleLog={() => setShowLog((s) => !s)}
           onExtensions={() => setShowExtensions(true)}
-          onAiApps={desktop ? () => setShowAiApps(true) : undefined}
           onDisconnect={() => void disconnect()}
           onError={setError}
           updater={updater}
@@ -320,13 +322,13 @@ export function App() {
                 }}
               />
             )}
-            {showAiApps && <McpSettingsDialog onClose={() => setShowAiApps(false)} />}
             {showExtensions && (
               <ExtensionsDialog
                 disabled={disabledExtensions}
                 keyboard={kb}
                 onError={setError}
                 onChange={setSwitches}
+                onNotice={setNotice}
                 onClose={() => setShowExtensions(false)}
               />
             )}

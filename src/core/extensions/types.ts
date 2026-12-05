@@ -208,7 +208,10 @@ export interface ExtensionVilSupport<State> {
   restore(state: State, file: Readonly<Record<string, unknown>>): ExtensionRestoreStep[];
 }
 
-export type ExtensionGroup = "standard" | "compatible" | "nonstandard";
+export type ExtensionGroup = "standard" | "compatible" | "nonstandard" | "app";
+
+/** Where ViaLink runs: the website (WebHID) or the desktop app (Tauri). */
+export type Platform = "web" | "desktop";
 
 interface ExtensionBase<State> {
   /** Stable identifier, used for settings and lookups. */
@@ -216,6 +219,8 @@ interface ExtensionBase<State> {
   /** Human-readable name for the settings list. */
   readonly name: string;
   readonly description: string;
+  /** Switched off until the user turns it on in the Extensions dialog (on by default otherwise). */
+  readonly defaultOff?: boolean;
   /** Where to get firmware that supports this extension, shown in the settings list. */
   readonly firmware?: { readonly label: string; readonly url: string };
   /** Vial's own .vil fields (standard Vial features only); kept pure for Export to Vial. */
@@ -286,6 +291,25 @@ export interface NonstandardExtension<State = unknown> extends ExtensionBase<Sta
  */
 export type KeyboardExtension<State = unknown> =
   StandardExtension<State> | CompatibleExtension<State> | NonstandardExtension<State>;
+
+/**
+ * A feature of the ViaLink app itself rather than of a keyboard, such as the
+ * desktop app's MCP server: it is never probed, has no board, keymap or
+ * device access, and runs whenever it is switched on and its platform allows,
+ * with or without a keyboard open. Its UI part (src/app/extensions/) starts
+ * and stops it and may draw a settings view; the Extensions dialog lists it
+ * under "ViaLink app".
+ */
+export interface AppLevelExtension {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly group: "app";
+  /** Where it can run; elsewhere the Extensions dialog shows it as unavailable. */
+  readonly platforms: readonly Platform[];
+  /** Switched off until the user turns it on. */
+  readonly defaultOff?: boolean;
+}
 
 /** An extension that probed successfully on the connected board. */
 export interface ActiveExtension<State = unknown> {

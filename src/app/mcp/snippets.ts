@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The connection snippets the AI apps settings show (McpSettingsDialog.tsx),
-// and its token generator.
+// The connection snippets the MCP server extension's settings show
+// (src/app/extensions/mcp-serverUi.tsx), and its token generator.
 
 /** A random token: 32 hex digits from the system's random source. */
 export function newToken(): string {

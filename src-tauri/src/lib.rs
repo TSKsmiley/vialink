@@ -78,14 +78,11 @@ pub fn run() {
         .setup(|app| {
             let state = hid::start(app.handle().clone());
             app.manage(state);
-            let server = mcp::McpState::start(app.handle());
-            #[cfg(desktop)]
-            let server_on = server.enabled();
-            app.manage(server);
+            app.manage(mcp::McpState::start(app.handle()));
             // Without a tray (no appindicator library on Linux) the app still
             // runs; closing the window then quits it, as before.
             #[cfg(desktop)]
-            if let Err(e) = tray::build(app, server_on) {
+            if let Err(e) = tray::build(app) {
                 eprintln!("[app] no tray icon: {e}");
             } else {
                 app.manage(TrayReady);

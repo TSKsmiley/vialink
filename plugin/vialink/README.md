@@ -10,12 +10,11 @@ undo history, and ViaLink and Claude never fight over the keyboard.
 
 1. Install the ViaLink desktop app and open your keyboard in it. On Linux, add Vial's
    [udev rule](https://get.vial.today/manual/linux-udev.html) first.
-2. In ViaLink, open More menu > **AI apps (MCP server)…** and turn on **Serve MCP on 127.0.0.1**
-   (or use the tray icon's **MCP server for AI apps**). While it is on, closing the window keeps
-   ViaLink running in the tray.
+2. In ViaLink, open **Extensions** and, under ViaLink app, turn on **MCP server for AI apps** (off
+   by default). While it is on, closing the window keeps ViaLink running in the tray.
 3. Install this plugin. Its `.mcp.json` connects to `http://127.0.0.1:8425/mcp`, ViaLink's
    default. If you changed the port or set a token, add the server by hand instead, with the
-   command the AI apps dialog shows, e.g.:
+   command the extension's **Settings…** show, e.g.:
 
    ```sh
    claude mcp add --transport http vialink http://127.0.0.1:8425/mcp --header 'Authorization: Bearer <token>'
@@ -59,7 +58,7 @@ that can only start an MCP server as a command, such as Claude desktop:
 ```
 
 Add `"--token", "<token>"` when ViaLink has one. The desktop app also writes a copy to its data
-folder and shows the exact snippet in its AI apps dialog.
+folder and shows the exact snippet in the MCP server extension's **Settings…**.
 
 ## Trying it without a keyboard
 
