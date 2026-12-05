@@ -11,7 +11,7 @@
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{App, Manager, Wry};
+use tauri::{App, Wry};
 
 /// The library names libappindicator-sys tries, in its order.
 #[cfg(target_os = "linux")]
