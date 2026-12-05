@@ -96,7 +96,7 @@ plugged in it connects on its own at launch; runs of reads (keymap, definition, 
 the keyboard back to back, so a load runs at USB speed. The Linux packages are about 2 MB.
 
 It needs Rust and Tauri's [system packages](https://tauri.app/start/prerequisites/) (on Linux
-WebKitGTK 4.1, plus libudev for hidapi). The keyboard needs the same udev rule as in the browser.
+WebKitGTK 4.1, libudev for hidapi, and libayatana-appindicator3 for the tray icon). The keyboard needs the same udev rule as in the browser.
 
 ```sh
 pnpm tauri dev                  # the desktop app with hot reload (Vite on port 1420)
@@ -177,8 +177,9 @@ Builds made without the key (local ones, and CI before this setup) have no updat
   keyboard layouts (Danish, German, …) in `src/core/keycodes/data/` from a vial-gui checkout.
   `pnpm vial:dump <path>` runs both, to catch up with upstream Vial in one step.
   `compress_fixtures.py` XZ-compresses the fixture definitions.
-- `src/mcp/`: the MCP server (Linux, `/dev/hidraw`) and `plugin/vialink/`: the Claude plugin that
-  runs it. See "Using ViaLink from Claude (MCP)".
+- `src/mcp/`: the MCP tools, JSON-RPC and HTTP rules the desktop app serves (with
+  `src/app/mcp/` and `src-tauri/src/mcp.rs`), and `plugin/vialink/`: the Claude plugin and the
+  stdio bridge. See "Connecting other AI apps".
 
 ### Writing an extension
 
@@ -218,35 +219,68 @@ website at <https://vialink.dev/docs/extensions.html>; this is the short version
 `manifest.test.ts` checks every built-in manifest (known ids, no dependency cycles, prefixed
 ids, hook dependencies, groups).
 
-## Using ViaLink from Claude (MCP)
+## Connecting other AI apps
 
-`plugin/vialink/` is a Claude plugin that lets Claude read and change a Vial keyboard: keymap,
-layers, layer names, tap dance, combos, macros, key overrides, QMK settings, lighting and `.vil`
-files. It runs an MCP server built from `src/mcp/` into one plain JavaScript file
-(`plugin/vialink/server/vialink-mcp.mjs`) that needs only Node.js 18+. Linux only: it opens the
-keyboard's `/dev/hidraw*` node, so it needs Vial's
-[udev rule](https://get.vial.today/manual/linux-udev.html).
+The desktop app can serve the [Model Context Protocol](https://modelcontextprotocol.io) (MCP), so
+AI apps (Claude, ChatGPT, local models, …) can read and change the keyboard open in ViaLink:
+keymap, layers, layer names, tap dance, combos, macros, key overrides, QMK settings, lighting and
+`.vil` files (25 tools, `src/mcp/tools.ts`). The AI's changes go through the app's one connection
+to the keyboard, show up live in the window and go into its undo history, so ViaLink and the AI
+never fight over the device.
 
-Without the plugin, add the server to Claude Code directly:
+Turn it on in More menu > **AI apps (MCP server)…**, or with the tray icon's **MCP server for AI
+apps**. While it is on, closing the window keeps ViaLink running in the tray (on Linux the tray
+needs `libayatana-appindicator3-1`; without it, closing quits as before). The dialog sets the port
+and an optional token and shows what to paste into each client.
+
+- **Endpoint**: `http://127.0.0.1:8425/mcp`, Streamable HTTP, POST only (no SSE stream, no
+  sessions). The port is configurable.
+- **Security**: bound to 127.0.0.1; requests whose `Host` isn't 127.0.0.1/localhost/[::1] on that
+  port, or that carry another site's `Origin`, get 403 (DNS rebinding); with a token set,
+  requests need `Authorization: Bearer <token>`. Settings are in `mcp.json` in the app's config
+  folder (mode 0600).
+- **Safety**: a `.vil` backup (plus `.vialink`) before the first write to a keyboard, in the app's
+  data folder under `mcp/backups/`; keycodes checked before writing; `set_keys` all or nothing;
+  ViaLink never unlocks the keyboard on its own. A tool that names another keyboard than the one
+  open is refused; with none open, a tool opens the only connected keyboard (or the one it names).
+
+Clients:
 
 ```sh
-claude mcp add vialink -- node "$PWD/plugin/vialink/server/vialink-mcp.mjs"
+# Claude Code (or install the Claude plugin in plugin/vialink/, which points here)
+claude mcp add --transport http vialink http://127.0.0.1:8425/mcp
+# … with a token
+claude mcp add --transport http vialink http://127.0.0.1:8425/mcp --header 'Authorization: Bearer <token>'
 ```
 
-or in a `.mcp.json`:
+Clients that take a URL (`.mcp.json` style):
+
+```json
+{ "mcpServers": { "vialink": { "type": "http", "url": "http://127.0.0.1:8425/mcp" } } }
+```
+
+Clients that can only start a command (stdio), such as Claude desktop, use the bridge
+`plugin/vialink/bridge/vialink-mcp-bridge.mjs` (Node.js 18+, no dependencies; the app also writes
+a copy to its data folder, `mcp/vialink-mcp-bridge.mjs`):
 
 ```json
 {
   "mcpServers": {
-    "vialink": { "command": "node", "args": ["/path/to/plugin/vialink/server/vialink-mcp.mjs"] }
+    "vialink": {
+      "command": "node",
+      "args": ["/path/to/vialink-mcp-bridge.mjs", "--url", "http://127.0.0.1:8425/mcp"]
+    }
   }
 }
 ```
 
-The server saves a `.vil` backup to `~/.local/share/vialink-mcp/backups/` before its first write
-and never unlocks the keyboard on its own. After changing `src/mcp/` or `src/core/`, run
-`pnpm mcp:bundle` to rebuild the plugin's server and `pnpm mcp:smoke` to test it against the demo
-keyboard (`--demo-only` serves just the simulated KLOR).
+How it fits together: `src-tauri/src/mcp.rs` serves HTTP and hands each JSON-RPC message to the
+page as an event; `src/app/mcp/` answers it with the tools on the open keyboard
+(`appHost.ts`, `bridge.ts`). The tools (`src/mcp/tools.ts`), JSON-RPC (`protocol.ts`) and HTTP
+rules (`http.ts`) are plain TypeScript with no Node or DOM. For development, `pnpm mcp:dev` serves
+them on the demo keyboard from Node (`src/mcp/devserver.ts`, bundled by `scripts/bundle_mcp.mjs`),
+and `pnpm mcp:smoke` runs a scripted session against it through the bridge and checks the HTTP
+rules.
 
 ## Licence
 

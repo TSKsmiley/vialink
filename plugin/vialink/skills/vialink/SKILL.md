@@ -5,24 +5,24 @@ description: This skill should be used when the user asks about or wants to chan
 
 # ViaLink keyboard
 
-Read and change the user's Vial keyboard with the `vialink` connector's tools. Reads are safe. Writes go straight to the keyboard's memory.
+Read and change the user's Vial keyboard with the `vialink` connector's tools. They are served by the ViaLink desktop app and act on the keyboard open in ViaLink: changes show up live in its window and go into its undo history. Reads are safe. Writes go straight to the keyboard's memory.
 
 ## Workflow
 
-1. Call `list_keyboards` first. If several keyboards are connected, ask which one, then pass its `path` to later calls.
+1. Call `list_keyboards` first. The tools act on the keyboard marked `open_in_vialink`. If none is open and several are connected, ask which one, then pass its `path` to the next call (ViaLink opens it).
 2. Read before proposing a change: `get_keymap` for the whole board, or `get_layer` for one layer drawn as a picture. Refer to keys by what the user sees (layer and position or legend), not by matrix coordinates.
 3. Write only when the user asked for the change. Say what will change, then do it:
    - One key: `set_key`. Several keys: one `set_keys` call. It writes all or nothing and is a single undo step.
    - Layers: `copy_layer`, `swap_layers`, `clear_layer`, `set_layer_name` (layer names need the Theis194 layer-names firmware).
    - `set_tap_dance`, `set_combo`, `set_macro`.
    - `load_vil` restores a .vil file. Run it with `dry_run: true` first and show the user the list of changes.
-4. Before the first write in a session, the server saves a .vil backup and returns its path. Tell the user the path.
-5. `undo_last` and `redo_last` revert or repeat the last change made through the server. Offer `undo_last` when the user is unhappy with a change.
+4. Before the first write to a keyboard, ViaLink saves a .vil backup and returns its path. Tell the user the path.
+5. `undo_last` and `redo_last` revert or repeat the last change in ViaLink's undo history (which also holds changes the user made in the window). Offer `undo_last` when the user is unhappy with a change.
 6. `export_vil` saves the current layout as a .vil file that desktop Vial can open.
 
 ## Keycodes
 
-Use QMK expressions: `KC_A`, `KC_ESC`, `LCTL(KC_C)`, `LT(1, KC_SPC)`, `MO(2)`, `TG(3)`, `TD(0)`, `M1`, `KC_TRNS`, `KC_NO`. The server refuses keycodes it can't parse before writing anything, so an error means nothing changed.
+Use QMK expressions: `KC_A`, `KC_ESC`, `LCTL(KC_C)`, `LT(1, KC_SPC)`, `MO(2)`, `TG(3)`, `TD(0)`, `M1`, `KC_TRNS`, `KC_NO`. ViaLink refuses keycodes it can't parse before writing anything, so an error means nothing changed.
 
 ## Locked keyboards
 
@@ -30,6 +30,8 @@ Vial keeps macros, and some other settings, locked until the user holds the unlo
 
 ## Errors
 
-- **No keyboard found / permission denied**: the user needs Vial's udev rule so their user can open `/dev/hidraw*` (https://get.vial.today/manual/linux-udev.html), then has to unplug and replug the keyboard.
+- **The connector can't connect / "Cannot reach ViaLink"**: the ViaLink desktop app has to be running with its MCP server on (More menu > "AI apps (MCP server)…", or the tray icon's "MCP server for AI apps"). Download: https://github.com/tsksmiley/vialink/releases.
+- **401 / wrong token**: the user set a token in ViaLink's AI apps settings; the connector needs the same one.
+- **No keyboard found / permission denied** (Linux): the user needs Vial's udev rule so ViaLink can open the keyboard (https://get.vial.today/manual/linux-udev.html), then has to unplug and replug the keyboard.
+- **Another keyboard is open**: the tools only use the keyboard open in ViaLink; the user switches in ViaLink's window.
 - **Keyboard disconnected**: ask the user to replug it, then call `list_keyboards` again.
-- Linux only: the server reads the keyboard through `/dev/hidraw`. On macOS and Windows, point the user to the ViaLink website or desktop app instead.

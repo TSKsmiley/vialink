@@ -1,7 +1,7 @@
 {
   "name": "vialink",
-  "version": "0.1.0",
-  "description": "Read and change your Vial keyboard from Claude through ViaLink: keymap, layers, tap dance, combos, macros, layer names, lighting and .vil backups.",
+  "version": "0.2.0",
+  "description": "Read and change your Vial keyboard from Claude through the ViaLink desktop app's MCP server: keymap, layers, tap dance, combos, macros, layer names, lighting and .vil backups.",
   "author": {
     "name": "TSK_Smiley"
   },
