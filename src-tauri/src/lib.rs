@@ -123,6 +123,7 @@ pub fn run() {
             mcp::mcp_write_layout,
             mcp::mcp_read_layout,
             mcp::mcp_data_folder,
+            mcp::mcp_bridge_script,
             updater_enabled,
             restart_app
         ])

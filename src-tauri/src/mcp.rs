@@ -748,6 +748,26 @@ pub fn mcp_data_folder(app: AppHandle) -> Result<String, String> {
         .to_string())
 }
 
+/// The stdio bridge for AI apps that only start commands (plugin/vialink/bridge/).
+const BRIDGE_SCRIPT: &str = include_str!("../../plugin/vialink/bridge/vialink-mcp-bridge.mjs");
+
+/// Puts the stdio bridge in the app's data folder (mcp/) and returns its path,
+/// for the settings dialog's connection snippets. Rewritten when it changed.
+#[tauri::command]
+pub fn mcp_bridge_script(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("mcp");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("vialink-mcp-bridge.mjs");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(BRIDGE_SCRIPT) {
+        std::fs::write(&path, BRIDGE_SCRIPT).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(path.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
