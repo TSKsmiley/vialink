@@ -42,6 +42,9 @@ import { TopBar } from "./shell/TopBar.tsx";
 import { UndoToast } from "./shell/UndoToast.tsx";
 import { UpdateNotice } from "./shell/UpdateNotice.tsx";
 import { useHistory } from "./shell/useHistory.ts";
+import { DEMO_PATH } from "./mcp/appHost.ts";
+import { McpSettingsDialog } from "./mcp/McpSettingsDialog.tsx";
+import { useMcpServer } from "./mcp/useMcpServer.ts";
 import { docsUrl, GITHUB_PROJECT } from "./docs.ts";
 import { ConnectScreen, type AvailableKeyboard } from "./shell/ConnectScreen.tsx";
 import { Banner, Button, TooltipProvider } from "./ui/index.ts";
@@ -66,6 +69,9 @@ export function App() {
   /** A layout restore from the Layouts menu is writing to the board. */
   const [restoring, setRestoring] = useState(false);
   const [showExtensions, setShowExtensions] = useState(false);
+  const [showAiApps, setShowAiApps] = useState(false);
+  /** The open keyboard's device path (the demo's is DEMO_PATH), for the MCP tools. */
+  const [openPath, setOpenPath] = useState<string | null>(null);
   const [disabledExtensions, setDisabledExtensions] = useState(loadDisabledExtensions);
   const [confirmRequest, setConfirmRequest] = useState<{
     messages: readonly string[];
@@ -116,6 +122,9 @@ export function App() {
           new Promise<boolean>((resolve) => setConfirmRequest({ messages, resolve }));
         kb.unlockHandler = (reason) =>
           new Promise<boolean>((resolve) => setUnlockRequest({ reason, resolve }));
+        setOpenPath(
+          target.kind === "native" ? target.device.path : target.kind === "demo" ? DEMO_PATH : null,
+        );
         setStatus({ kind: "connected", connection });
         // vial-gui finishes an unlock that was started and never completed before
         // doing anything else; offer the same, but let the user cancel.
@@ -202,6 +211,16 @@ export function App() {
   const kb = status.kind === "connected" ? status.connection.keyboard : null;
   useKeyboardLayoutLabels(kb);
   const history = useHistory(kb, setError);
+  // AI apps reach this keyboard through the desktop app's MCP server (src-tauri/src/mcp.rs).
+  useMcpServer({
+    enabled: desktop,
+    keyboard: kb,
+    path: kb ? openPath : null,
+    idle,
+    busy: restoring,
+    start,
+    list: listNativeKeyboards,
+  });
 
   const setSwitches = (next: Set<string>) => {
     setDisabledExtensions(next);
@@ -247,6 +266,7 @@ export function App() {
           showLog={showLog}
           onToggleLog={() => setShowLog((s) => !s)}
           onExtensions={() => setShowExtensions(true)}
+          onAiApps={desktop ? () => setShowAiApps(true) : undefined}
           onDisconnect={() => void disconnect()}
           onError={setError}
           updater={updater}
@@ -300,6 +320,7 @@ export function App() {
                 }}
               />
             )}
+            {showAiApps && <McpSettingsDialog onClose={() => setShowAiApps(false)} />}
             {showExtensions && (
               <ExtensionsDialog
                 disabled={disabledExtensions}

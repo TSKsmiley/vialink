@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! ViaLink desktop app: the web app in a native window, with raw HID from the
-//! host process (hid.rs) instead of WebHID.
+//! host process (hid.rs) instead of WebHID, and an MCP server for AI apps
+//! (mcp.rs) with a tray icon (tray.rs) to keep it running without the window.
 
 mod hid;
+mod mcp;
+#[cfg(desktop)]
+mod tray;
 
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, Theme};
@@ -24,7 +28,12 @@ fn show_main_window(app: &AppHandle) {
     }
     let _ = window.set_background_color(Some(if dark { CANVAS_DARK } else { CANVAS_LIGHT }));
     let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }
+
+/// Managed once the tray icon is up: only then may closing the window hide it.
+struct TrayReady;
 
 /// Whether this build carries the updater: tauri.conf.json leaves its public
 /// key empty, and a release build fills it in (scripts/updater-config.mjs,
@@ -69,8 +78,36 @@ pub fn run() {
         .setup(|app| {
             let state = hid::start(app.handle().clone());
             app.manage(state);
+            let server = mcp::McpState::start(app.handle());
+            #[cfg(desktop)]
+            let server_on = server.enabled();
+            app.manage(server);
+            // Without a tray (no appindicator library on Linux) the app still
+            // runs; closing the window then quits it, as before.
+            #[cfg(desktop)]
+            if let Err(e) = tray::build(app, server_on) {
+                eprintln!("[app] no tray icon: {e}");
+            } else {
+                app.manage(TrayReady);
+            }
             show_main_window(app.handle());
             Ok(())
+        })
+        // While the MCP server is on (and the tray is there to come back),
+        // closing the window hides it: AI apps keep reaching the keyboard.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let keep = window.label() == "main"
+                    && app.try_state::<TrayReady>().is_some()
+                    && app
+                        .try_state::<mcp::McpState>()
+                        .is_some_and(|state| state.enabled());
+                if keep {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             hid::hid_list,
@@ -78,6 +115,15 @@ pub fn run() {
             hid::hid_request,
             hid::hid_request_many,
             hid::hid_close,
+            mcp::mcp_status,
+            mcp::mcp_set_settings,
+            mcp::mcp_bridge_ready,
+            mcp::mcp_respond,
+            mcp::mcp_save_layout,
+            mcp::mcp_write_layout,
+            mcp::mcp_read_layout,
+            mcp::mcp_data_folder,
+            mcp::mcp_bridge_script,
             updater_enabled,
             restart_app
         ])
