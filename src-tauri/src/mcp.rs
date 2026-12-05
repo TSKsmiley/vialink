@@ -416,6 +416,14 @@ fn read_request(stream: &TcpStream) -> Result<Request, Reply> {
             })
             .or_insert(value);
     }
+    // curl and others wait for this before sending a larger body.
+    if headers
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
+        let mut out = stream;
+        let _ = out.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
     // Room for the body (and chunk sizes); the checks below hold it to MAX_BODY.
     reader.get_mut().set_limit(MAX_BODY as u64 + 64 * 1024);
     let mut body = Vec::new();
