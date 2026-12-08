@@ -27,8 +27,8 @@ See [NOTICE.md](NOTICE.md) for what comes from where.
   connects again when it is back. A demo keyboard (a simulated KLOR) lets you try everything without
   hardware.
 - **Keymap:** a layer rail (name, keys set, how each layer is reached; Alt to peek) and a key
-  inspector beside the keyboard: describe the key in words, build layer keys ("When held / When
-  tapped"), add modifiers, pick tap dances and macros, or search any key by name, shortcut (`ctrl+c`)
+  inspector beside the keyboard: describe the key in words, build layer keys (behaviour, layer and
+  tap key: `MO`/`LT`, `TG`, `TO`, `TT`, `OSL`, `DF`, `PDF`), add modifiers, pick tap dances and macros, or search any key by name, shortcut (`ctrl+c`)
   or expression (`LT(1, KC_SPC)`). Select several keys by dragging a box, Ctrl+click (⌘ on a Mac) or
   Shift+click for a block, and change them at once.
 - **Copy and paste keys:** Ctrl+C copies the selected keys and Ctrl+V puts them on the selected keys

@@ -113,11 +113,7 @@ export function KeycodePicker({ table, disabled, current, onPick, info, hint }: 
           info={info}
           disabled={disabled}
           current={current}
-          onPick={(code) => {
-            onPick(code);
-            // LT(layer, kc): the tap key comes next, from the Basic tab.
-            if (table.isMasked(code) && (current === null || !table.isMasked(current))) setTab("basic");
-          }}
+          onPick={onPick}
         />
       ) : !q && tab === "tapdance" && info?.tapDances ? (
         <TapDancePicker

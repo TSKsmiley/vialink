@@ -44,7 +44,7 @@ describe("keycode picker lists", () => {
   it("shows used and named layers as buttons and the rest in a dropdown", async () => {
     const { sim, kb, k } = await setup();
     fireEvent.click(screen.getByRole("tab", { name: "Layers" }));
-    const targets = screen.getByRole("group", { name: "2. Which layer?" });
+    const targets = screen.getByRole("group", { name: "Layer" });
     const buttons = within(targets)
       .getAllByRole("button")
       .map((b) => b.getAttribute("aria-label"));
@@ -63,8 +63,9 @@ describe("keycode picker lists", () => {
       "Layer 6 (empty)",
       "Layer 7 (empty)",
     ]);
+    // Hold on a plain key keeps it as the tap key.
     fireEvent.change(more, { target: { value: "5" } });
-    await waitFor(() => expect(sim.getKeycode(0, k.row, k.col)).toBe(kb.keycodes.parse("MO(5)")));
+    await waitFor(() => expect(sim.getKeycode(0, k.row, k.col)).toBe(kb.keycodes.parse("LT(5, KC_A)")));
   });
 
   it("lists tap dances that are set up, with what they do, and offers a new one", async () => {

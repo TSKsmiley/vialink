@@ -142,28 +142,73 @@ describe("keymap", () => {
     await waitFor(() => expect(screen.getAllByRole("button", { name: /^Key / }).length).not.toBe(before));
   });
 
-  it("builds a layer key from When held and When tapped", async () => {
+  it("builds a hold layer key with a tap key", async () => {
     const { sim, kb, first, onError } = await setup();
     const code = () => sim.getKeycode(0, first.row, first.col);
     fireEvent.click(keyButton(first));
     fireEvent.click(within(inspector()).getByRole("tab", { name: "Layer" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Hold for layer 1: Nav" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hold: layer 1 (Nav)" }));
     await waitFor(() => expect(code()).toBe(kb.keycodes.parse("MO(1)")));
     search("Tap key", "a");
     await waitFor(() => expect(code()).toBe(kb.keycodes.parse("LT(1, KC_A)")));
     expect(within(inspector()).getByText("A, or Nav while held")).toBeTruthy();
 
     // Another layer keeps the tap key.
-    fireEvent.click(screen.getByRole("button", { name: "Hold for layer 2: Layer 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hold: layer 2" }));
     await waitFor(() => expect(code()).toBe(kb.keycodes.parse("LT(2, KC_A)")));
-
-    // The other layer actions are still there.
-    fireEvent.click(screen.getByText(/Other layer behaviours/));
-    fireEvent.click(screen.getByLabelText(/^Toggle/));
-    fireEvent.click(screen.getByRole("button", { name: "Toggle: layer 1 (Nav)" }));
-    await waitFor(() => expect(code()).toBe(kb.keycodes.parse("TG(1)")));
+    fireEvent.click(screen.getByRole("button", { name: "Remove the tap key" }));
+    await waitFor(() => expect(code()).toBe(kb.keycodes.parse("MO(2)")));
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("gives a layer key another behaviour on the same layer in one click", async () => {
+    const { sim, kb, first, onError } = await setup();
+    const code = () => sim.getKeycode(0, first.row, first.col);
+    await kb.setKey(0, first.row, first.col, kb.keycodes.parse("LT(1, KC_SPACE)"));
+    fireEvent.click(keyButton(first));
+    // A layer key opens on the Layer tab with its behaviour and layer pressed.
+    const behaviours = within(inspector()).getByRole("group", { name: "Behaviour" });
+    expect(within(behaviours).getByRole("button", { pressed: true }).textContent).toMatch(/^Hold/);
+    expect(screen.getByRole("button", { name: "Hold: layer 1 (Nav)" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(within(inspector()).getByText(/Sends/).textContent).toMatch(/Space/);
+
+    for (const [title, expr] of [
+      ["Toggle", "TG(1)"],
+      ["Switch to", "TO(1)"],
+      ["Tap-toggle", "TT(1)"],
+      ["One-shot", "OSL(1)"],
+      ["Set default", "DF(1)"],
+      ["Hold", "MO(1)"],
+    ]) {
+      fireEvent.click(within(behaviours).getByRole("button", { name: new RegExp(`^${title}`) }));
+      await waitFor(() => expect(code()).toBe(kb.keycodes.parse(expr)));
+    }
+    // Each change is one undo step.
+    await act(() => kb.history.undo());
+    expect(code()).toBe(kb.keycodes.parse("DF(1)"));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("assigns a behaviour to a plain key once a layer is picked", async () => {
+    const { sim, kb, first, second } = await setup();
+    fireEvent.click(keyButton(first));
+    fireEvent.click(within(inspector()).getByRole("tab", { name: "Layer" }));
+    const behaviours = within(inspector()).getByRole("group", { name: "Behaviour" });
+    fireEvent.click(within(behaviours).getByRole("button", { name: /^Toggle/ }));
+    expect(sim.getKeycode(0, first.row, first.col)).toBe(0); // nothing written yet
+    expect(within(inspector()).getByText("Each tap turns the layer on or off.")).toBeTruthy();
+    expect(within(inspector()).queryByText("When tapped")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle: layer 1 (Nav)" }));
+    await waitFor(() => expect(sim.getKeycode(0, first.row, first.col)).toBe(kb.keycodes.parse("TG(1)")));
+
+    // The chosen behaviour stays for the next plain key.
+    fireEvent.click(keyButton(second));
+    fireEvent.click(within(inspector()).getByRole("tab", { name: "Layer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle: layer 2" }));
+    await waitFor(() => expect(sim.getKeycode(0, second.row, second.col)).toBe(kb.keycodes.parse("TG(2)")));
   });
 
   it("adds modifiers to a key", async () => {

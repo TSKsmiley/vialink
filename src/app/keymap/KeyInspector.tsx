@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The key inspector of the keymap (design board 1): what the selected key
 // does, in words, and ways to change it by kind: a plain key, a layer key
-// ("When held" / "When tapped"), a key with modifiers, a tap dance, a macro,
+// (behaviour, layer and tap key: LayerKeyBuilder), a key with modifiers, a tap dance, a macro,
 // or anything from the full keycode list. Below that, "Replace with any key"
 // searches every keycode. Replaces the picker grid under the keyboard.
 //
@@ -17,7 +17,7 @@ import type { KeycodeTable } from "../../core/keycodes/table.ts";
 import { KC_NO, KC_TRNS, layerKeyOf, type LayerKey } from "../../core/layerInfo.ts";
 import type { Selection } from "../components/KeyboardView.tsx";
 import { KeycodePicker, type PickerInfo } from "../components/KeycodePicker.tsx";
-import { LayerKeyBuilder } from "../components/LayerKeyBuilder.tsx";
+import { LayerKeyBuilder, type LayerBehaviour } from "../components/LayerKeyBuilder.tsx";
 import { TapDancePicker } from "../components/TapDancePicker.tsx";
 import { KeySearch, keyText } from "./KeySearch.tsx";
 import { MOD } from "../platform.ts";
@@ -48,6 +48,8 @@ const isModsKey = (code: number) => code >= 0x0100 && code <= 0x1fff;
 export function kindOf(table: KeycodeTable, layers: number, code: number | null): KeyKind {
   if (code === null) return "key";
   if (layerKeyOf(table, layers, code)) return "layer";
+  // The Layer tab's other keys: Layer Lock, Fn1/Fn2 (tri-layer).
+  if (table.layers.some((kc) => !kc.masked && kc.value === code)) return "layer";
   if (isModsKey(code)) return "mods";
   const id = table.serialize(code);
   if (/^TD\(\d+\)$/.test(id)) return "tapdance";
@@ -150,6 +152,8 @@ export function KeyInspector({
   // Extensions' tabs (keyInspector.tab slot) after ViaLink's own.
   const extTabs = keyInspectorTabs(keyboard);
   const [extTabId, setExtTabId] = useState<string | null>(null);
+  // The Layer tab's behaviour for keys that are not layer keys yet; kept across keys.
+  const [layerBehaviour, setLayerBehaviour] = useState<LayerBehaviour | null>(null);
   const extTab = extTabs.find((t) => t.id === extTabId) ?? null;
   const disabled = targets.length === 0 || busy;
   const kinds = KINDS.filter(
@@ -276,13 +280,16 @@ export function KeyInspector({
               />
             )}
             {kind === "layer" && (
-              <LayerPanel
-                keyboard={keyboard}
-                current={current}
-                disabled={disabled}
-                layerName={layerName}
+              <LayerKeyBuilder
+                table={table}
+                keycodes={group("layers")}
                 info={info}
-                onPick={onPick}
+                disabled={disabled}
+                current={current}
+                layerName={layerName}
+                chosen={layerBehaviour}
+                onChoose={setLayerBehaviour}
+                onPick={(c) => onPick(c)}
               />
             )}
             {kind === "mods" && (
@@ -388,124 +395,6 @@ function KeyGrid({
         </button>
       ))}
     </div>
-  );
-}
-
-function LayerPanel({
-  keyboard,
-  current,
-  disabled,
-  layerName,
-  info,
-  onPick,
-}: {
-  keyboard: Keyboard;
-  current: number | null;
-  disabled: boolean;
-  layerName: (l: number) => string;
-  info: PickerInfo;
-  onPick: (code: number) => void;
-}) {
-  const table = keyboard.keycodes;
-  const lk = current === null ? null : layerKeyOf(table, keyboard.layers, current);
-  const held = lk && (lk.action === "LT" || lk.action === "MO") ? lk.layer : null;
-  // The tap key: LT's own, or the key itself when it is a plain key about to become a layer key.
-  const tap =
-    lk?.action === "LT"
-      ? lk.tap || null
-      : !lk && current !== null && table.isBasic(current) && current > 1
-        ? current
-        : null;
-
-  const build = (layer: number, tapKey: number | null) =>
-    tapKey !== null && layer < 16
-      ? table.parse(`LT(${layer}, ${table.serialize(tapKey)})`)
-      : table.parse(`MO(${layer})`);
-
-  const layerKeys = table.groups().find((g) => g.id === "layers")?.keycodes ?? [];
-
-  return (
-    <>
-      <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-        <legend className="mb-2 text-sm font-semibold">When held</legend>
-        <div className="flex flex-wrap gap-1.5">
-          {Array.from({ length: keyboard.layers }, (_, l) => (
-            <button
-              key={l}
-              type="button"
-              disabled={disabled}
-              aria-pressed={held === l}
-              aria-label={`Hold for layer ${l}: ${layerName(l)}`}
-              onClick={() => onPick(build(l, tap))}
-              className={
-                "min-h-10 cursor-pointer rounded-lg border px-3.5 py-1.5 text-sm disabled:cursor-default disabled:opacity-50 " +
-                (held === l
-                  ? "border-accent bg-accent-tint font-semibold"
-                  : "border-kumo-line hover:bg-kumo-tint")
-              }
-            >
-              {layerName(l)}
-            </button>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-        <legend className="mb-2 text-sm font-semibold">When tapped</legend>
-        <p className="m-0 text-sm">
-          {tap !== null ? (
-            <>
-              Sends <strong>{keyText(table, tap)}</strong>.{" "}
-            </>
-          ) : (
-            "Nothing: the key only works when held. "
-          )}
-          {held === null && <span className="text-kumo-subtle">Choose a layer above first.</span>}
-        </p>
-        {held !== null && (
-          <>
-            {held >= 16 ? (
-              <p className="m-0 text-sm text-kumo-subtle">A tap key needs a layer from 0 to 15.</p>
-            ) : (
-              <KeySearch
-                table={table}
-                label="Tap key"
-                basicOnly
-                disabled={disabled}
-                placeholder="Type a key: space, esc, a…"
-                onPick={(c) => onPick(build(held, c))}
-              />
-            )}
-            {tap !== null && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => onPick(build(held, null))}
-                className="self-start text-sm text-accent-link underline"
-              >
-                Remove the tap key
-              </button>
-            )}
-          </>
-        )}
-      </fieldset>
-
-      <details className="border-t border-kumo-line pt-3 [&_.layer-builder]:mt-2">
-        <summary className="cursor-pointer text-sm">
-          Other layer behaviours: toggle, switch to, one-shot…
-        </summary>
-        <div className="legacy-view">
-          <LayerKeyBuilder
-            table={table}
-            keycodes={layerKeys}
-            info={info}
-            disabled={disabled}
-            current={current}
-            onPick={onPick}
-          />
-        </div>
-      </details>
-    </>
   );
 }
 
