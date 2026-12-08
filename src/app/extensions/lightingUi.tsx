@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Lighting view, after vial-gui's editor/rgb_configurator.py: a card for each
-// lighting kind the board has (QMK backlight, QMK rgblight underglow,
-// VialRGB), and a Save button that stores the lighting in EEPROM.
-// Deviations: changes are shown on the keyboard while a slider is dragged
-// and recorded for undo when it is let go; the colour is a hue and a
-// saturation slider (the board takes hue and saturation, brightness has its own
-// slider) instead of a colour dialog; underglow speed is editable; the view
-// says when there are changes the keyboard would forget when unplugged.
+// lighting kind the board has (QMK backlight, QMK rgblight underglow, VialRGB).
+// Deviations: changes are shown on the keyboard while a slider is dragged,
+// and recorded for undo and stored in EEPROM when it is let go, so there is
+// no Save button (vial-gui stores lighting only on Save; ViaLink's keymap, QMK
+// settings and tap dance views write straight away too); the colour is a hue and a saturation slider
+// (the board takes hue and saturation, brightness has its own slider) instead
+// of a colour dialog; underglow speed is editable.
 
 import { useState } from "react";
 import {
@@ -15,8 +15,8 @@ import {
   type Lighting,
   type LightingKind,
 } from "../../core/extensions/lighting.ts";
-import { Button } from "../ui/index.ts";
 import { errorMessage } from "../hooks.ts";
+import { MOD } from "../platform.ts";
 import { panel, type AppExtension, type PanelProps } from "./registry.tsx";
 
 const HUE_TRACK = `linear-gradient(to right, ${[0, 43, 85, 128, 170, 213, 255].map((h) => hsvCss(h, 255)).join(", ")})`;
@@ -115,7 +115,6 @@ function ColorRow({ hue, sat, val }: { hue: number; sat: number; val?: number })
 }
 
 function LightingPanel({ ctx, state: lighting }: PanelProps<Lighting>) {
-  const [saving, setSaving] = useState(false);
   const fail = (err: unknown) => ctx.notify.error(errorMessage(err));
   const preview =
     <K extends LightingKind>(kind: K, field: string) =>
@@ -174,18 +173,6 @@ function LightingPanel({ ctx, state: lighting }: PanelProps<Lighting>) {
     </div>
   );
 
-  const save = async () => {
-    setSaving(true);
-    try {
-      await lighting.save();
-      ctx.notify.info("Lighting saved on the keyboard.");
-    } catch (err) {
-      fail(err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const { backlight, rgblight, vialrgb, vialRgbInfo } = lighting;
   const rgblightColour = rgblight
     ? lighting.effects("rgblight")[rgblight.effect]?.usesColor !== false
@@ -196,7 +183,8 @@ function LightingPanel({ ctx, state: lighting }: PanelProps<Lighting>) {
       <div>
         <h1 className="m-0 text-xl font-semibold">Lighting</h1>
         <p className="m-0 mt-1 leading-snug text-kumo-subtle">
-          Changes show on the keyboard straight away. Save stores them so they stay after it is unplugged.
+          Changes are saved on the keyboard as you make them, so they stay after it is unplugged. A slider
+          shows on the keyboard while you drag and is saved when you let go. {MOD}+Z undoes a change.
         </p>
       </div>
 
@@ -234,19 +222,6 @@ function LightingPanel({ ctx, state: lighting }: PanelProps<Lighting>) {
           {colour("vialrgb", vialrgb.hue, vialrgb.sat)}
         </Card>
       )}
-
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          variant={lighting.unsaved ? "primary" : "secondary"}
-          onClick={() => void save()}
-          disabled={saving}
-        >
-          Save to keyboard
-        </Button>
-        <span aria-live="polite" className="text-sm text-kumo-subtle">
-          {lighting.unsaved ? "Not saved: the keyboard goes back to its saved lighting when unplugged." : ""}
-        </span>
-      </div>
     </div>
   );
 }

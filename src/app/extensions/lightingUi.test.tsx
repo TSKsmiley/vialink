@@ -71,17 +71,15 @@ describe("Lighting view", () => {
     expect(brightness.max).toBe("200");
   });
 
-  it("changes the effect on the keyboard, undoably, and saves on request", async () => {
+  it("changes the effect on the keyboard and saves it there, undoably, without a Save button", async () => {
     const { fw, kb } = await setup();
     open();
+    expect(screen.queryByRole("button", { name: /Save/ })).toBeNull();
     fireEvent.change(screen.getByLabelText("Effect"), { target: { value: "24" } });
     await waitFor(() => expect(fw.vialrgb!.mode).toBe(24));
-    expect(kb.history.nextUndo?.label).toBe("RGB effect: Solid Color → Raindrops");
-    expect(screen.getByText(/Not saved/)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Save to keyboard" }));
     await waitFor(() => expect(fw.saves).toBe(1));
-    await waitFor(() => expect(screen.queryByText(/Not saved/)).toBeNull());
+    expect(JSON.parse(fw.saved!).v.mode).toBe(24);
+    expect(kb.history.nextUndo?.label).toBe("RGB effect: Solid Color → Raindrops");
   });
 
   it("previews a slider drag on the keyboard and records one undo step when let go", async () => {
@@ -91,6 +89,8 @@ describe("Lighting view", () => {
     drag(hue, 30, 60, 90);
     await waitFor(() => expect(fw.vialrgb!.hue).toBe(90));
     await waitFor(() => expect(kb.history.nextUndo?.label).toBe("RGB colour: 0 → 90"));
+    // Saved once, when let go.
+    await waitFor(() => expect(fw.saves).toBe(1));
     await kb.history.undo();
     expect(fw.vialrgb!.hue).toBe(0);
     await waitFor(() => expect((screen.getByLabelText("Hue") as HTMLInputElement).value).toBe("0"));

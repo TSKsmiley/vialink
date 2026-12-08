@@ -154,9 +154,11 @@ describe("lighting changes", () => {
     const { sim, kb, fw, lighting } = await board(KLOR, { vialrgb: simVialRgb() });
     await lighting!.commit("vialrgb", { effect: 24 });
     expect(fw!.vialrgb!.mode).toBe(24);
-    expect(lightingRequests(sim).map((r) => toHex(r.slice(0, 8)))).toEqual(["0741180080" + "00ff64"]);
+    expect(lightingRequests(sim).map((r) => toHex(r.slice(0, 8)))).toEqual([
+      "0741180080" + "00ff64",
+      "0900000000000000", // saved at once
+    ]);
     expect(kb.history.nextUndo?.label).toBe("RGB effect: Solid Color → Raindrops");
-    expect(lighting!.unsaved).toBe(true);
 
     await kb.history.undo();
     expect(fw!.vialrgb!.mode).toBe(2);
@@ -203,7 +205,12 @@ describe("lighting changes", () => {
     });
     await lighting!.commit("rgblight", { hue: 50, sat: 200 });
     await lighting!.commit("backlight", { breathing: true });
-    expect(lightingRequests(sim).map((r) => toHex(r.slice(0, 4)))).toEqual(["078332c8", "070a0100"]);
+    expect(lightingRequests(sim).map((r) => toHex(r.slice(0, 4)))).toEqual([
+      "078332c8",
+      "09000000",
+      "070a0100",
+      "09000000",
+    ]);
     expect(fw!.rgblight!.hue).toBe(50);
     expect(fw!.backlight!.breathing).toBe(true);
     expect(kb.history.nextUndo?.label).toBe("Backlight breathing: off → on");
@@ -213,13 +220,28 @@ describe("lighting changes", () => {
     expect(fw!.backlight!.breathing).toBe(false);
   });
 
-  it("saves to EEPROM on request and clears unsaved", async () => {
-    const { fw, lighting } = await board(KLOR, { vialrgb: simVialRgb() });
+  it("saves each recorded change to EEPROM, undo and redo too, but not previews", async () => {
+    const { kb, fw, lighting } = await board(KLOR, { vialrgb: simVialRgb({ speed: 128 }) });
+    await lighting!.preview("vialrgb", { speed: 20 });
+    expect(fw!.saves).toBe(0);
     await lighting!.commit("vialrgb", { speed: 10 });
-    expect(lighting!.unsaved).toBe(true);
-    await lighting!.save();
     expect(fw!.saves).toBe(1);
     expect(JSON.parse(fw!.saved!).v.speed).toBe(10);
-    expect(lighting!.unsaved).toBe(false);
+
+    await kb.history.undo();
+    expect(fw!.saves).toBe(2);
+    expect(JSON.parse(fw!.saved!).v.speed).toBe(128);
+    await kb.history.redo();
+    expect(JSON.parse(fw!.saved!).v.speed).toBe(10);
+  });
+
+  it("saves nothing when a drag ends where it started", async () => {
+    const { kb, fw, lighting } = await board(KLOR, { vialrgb: simVialRgb({ hue: 0 }) });
+    const before = kb.history.nextUndo?.label;
+    await lighting!.preview("vialrgb", { hue: 50 });
+    await lighting!.commit("vialrgb", { hue: 0 });
+    expect(fw!.vialrgb!.hue).toBe(0);
+    expect(fw!.saves).toBe(0);
+    expect(kb.history.nextUndo?.label).toBe(before);
   });
 });

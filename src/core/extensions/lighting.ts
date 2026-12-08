@@ -17,7 +17,9 @@
 // - A lighting kind whose first read comes back unhandled (0xFF), or a VialRGB
 //   protocol other than 1, turns that kind off with a notice instead of
 //   failing the whole connect (vial-gui raises).
-// - `unsaved` tracks changes not yet stored with Save, so the UI can say so.
+// - Every recorded change (a commit, an undo, a redo) is stored in EEPROM at
+//   once (save_rgb), as keymap and QMK settings changes are; vial-gui stores
+//   lighting only when its Save button is pressed. Previews are not stored.
 // - Lighting is not part of .vil files, as in vial-gui.
 
 import {
@@ -208,7 +210,6 @@ export class Lighting {
   private readonly committed: Partial<Settings>;
   /** VialRGB facts read once at connect. */
   readonly vialRgbInfo: VialRgbInfo | null;
-  private dirty = false;
   private previewing: Promise<void> | null = null;
   private queued: { [K in LightingKind]?: Partial2<K> } = {};
 
@@ -236,11 +237,6 @@ export class Lighting {
     return (["backlight", "rgblight", "vialrgb"] as const).filter((k) => this.current[k] !== undefined);
   }
 
-  /** True when the board's lighting changed since connect or the last save. */
-  get unsaved(): boolean {
-    return this.dirty;
-  }
-
   /**
    * Sends a change without recording it, for a control being dragged. Changes
    * sent while one is on its way are merged and sent once it is done. Follow
@@ -255,7 +251,10 @@ export class Lighting {
     return this.previewing;
   }
 
-  /** Sends a change (if the board doesn't hold it yet) and records it as one undo step. */
+  /**
+   * Sends a change (if the board doesn't hold it yet), records it as one undo
+   * step and stores it in the keyboard's EEPROM, so it stays after an unplug.
+   */
   async commit<K extends LightingKind>(kind: K, patch: Partial2<K>): Promise<void> {
     this.check(kind, patch);
     while (this.previewing) await this.previewing;
@@ -264,6 +263,7 @@ export class Lighting {
     const after = { ...this.current[kind] } as Settings[K];
     this.committed[kind] = { ...after } as never;
     const changed = (Object.keys(after) as (keyof Settings[K])[]).filter((f) => after[f] !== before[f]);
+    // Previews that ended where they started leave the board as it was saved.
     if (changed.length === 0) return;
     this.ctx.history.record({
       label: this.label(kind, changed as string[], before, after),
@@ -271,14 +271,7 @@ export class Lighting {
       redo: () => this.restore(kind, after),
       isCurrent: () => sameFields(this.current[kind], after, changed as string[]),
     });
-  }
-
-  /** Stores the current lighting in the keyboard's EEPROM (save_rgb). */
-  async save(): Promise<void> {
-    while (this.previewing) await this.previewing;
-    await this.ctx.device.request(lightingSave.encode());
-    this.dirty = false;
-    this.ctx.changed();
+    await this.save();
   }
 
   /** The effects the user can pick for a kind (VialRGB: the board's own list). */
@@ -292,6 +285,12 @@ export class Lighting {
   private async restore<K extends LightingKind>(kind: K, values: Settings[K]): Promise<void> {
     await this.write(kind, values);
     this.committed[kind] = { ...values } as never;
+    await this.save();
+  }
+
+  /** Stores the board's current lighting in its EEPROM (save_rgb). */
+  private async save(): Promise<void> {
+    await this.ctx.device.request(lightingSave.encode());
   }
 
   private async flushPreviews(): Promise<void> {
@@ -356,7 +355,6 @@ export class Lighting {
       );
     }
     this.current[kind] = next as never;
-    this.dirty = true;
     this.ctx.changed();
   }
 
@@ -452,7 +450,7 @@ export const lightingExtension: StandardExtension<Lighting> = {
   group: "standard",
   name: "Lighting",
   description:
-    "Backlight, underglow and VialRGB effects, brightness, speed and colour, saved to the keyboard on request.",
+    "Backlight, underglow and VialRGB effects, brightness, speed and colour, saved on the keyboard as you change them.",
 
   async probe(ctx) {
     // reload_persistent_rgb: which kinds the definition's "lighting" names.
