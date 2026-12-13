@@ -35,7 +35,7 @@ undo history, and ViaLink and Claude never fight over the keyboard.
 | Read                                         | Write                                                 |
 | -------------------------------------------- | ----------------------------------------------------- |
 | `list_keyboards`, `get_keyboard_info`        | `set_key`, `set_keys`                                 |
-| `get_keymap`, `get_layer`                    | `copy_layer`, `swap_layers`, `clear_layer`            |
+| `get_keymap`, `get_layer`, `get_layer_image` | `copy_layer`, `swap_layers`, `clear_layer`            |
 | `get_tap_dances`, `get_combos`, `get_macros` | `set_layer_name`                                      |
 | `get_key_overrides`, `get_qmk_settings`      | `set_tap_dance`, `set_combo`, `set_macro`             |
 | `get_lighting`, `export_vil`                 | `load_vil` (with `dry_run`), `undo_last`, `redo_last` |

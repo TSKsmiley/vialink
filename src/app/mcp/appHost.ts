@@ -163,6 +163,10 @@ export class AppMcpHost implements ToolHost {
     return invoke<SavedLayout>("mcp_write_layout", { path, vil, vialink });
   }
 
+  saveImage(base: string, svg: string): Promise<string> {
+    return invoke<string>("mcp_save_image", { base, svg });
+  }
+
   readLayout(path: string): Promise<{ text: string; name: string }> {
     return invoke<{ text: string; name: string }>("mcp_read_layout", { path });
   }

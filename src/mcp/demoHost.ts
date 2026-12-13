@@ -106,6 +106,14 @@ export class DemoHost implements ToolHost {
     return saved;
   }
 
+  async saveImage(base: string, svg: string): Promise<string> {
+    const dir = join(this.dataDir, "exports");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${base}.svg`);
+    writeFileSync(file, svg);
+    return file;
+  }
+
   async readLayout(path: string) {
     const p = expandPath(path);
     return { text: readFileSync(p, "utf8"), name: basename(p) };

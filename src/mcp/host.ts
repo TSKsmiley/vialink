@@ -40,6 +40,8 @@ export interface ToolHost {
   saveLayout(folder: "backups" | "exports", base: string, vil: string, vialink: string): Promise<SavedLayout>;
   /** Saves the layout where the user asked (`path` ends in .vil; the .vialink goes next to it). */
   writeLayout(path: string, vil: string, vialink: string): Promise<SavedLayout>;
+  /** Saves a picture (SVG text) as exports/<base>.svg under the data folder; resolves with its path. */
+  saveImage(base: string, svg: string): Promise<string>;
   /** Reads a .vil or .vialink file; resolves with its text and file name. */
   readLayout(path: string): Promise<{ text: string; name: string }>;
 }
