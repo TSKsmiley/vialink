@@ -110,6 +110,8 @@ describe("undo history: every write kind", () => {
     const { sim, kb } = await encoderBoard();
     const before = kb.getEncoder(0, 0, 0);
     await kb.setEncoder(0, 0, 0, KC_C);
+    // Direction 0 is counter-clockwise (vial-qmk: dynamic_keymap_set_encoder's `clockwise` is false).
+    expect(kb.history.nextUndo?.label).toMatch(/encoder 0 counter-clockwise:/);
     await kb.history.undo();
     expect(kb.getEncoder(0, 0, 0)).toBe(before);
     expect(sim.getEncoder(0, 0, 0)).toBe(before);

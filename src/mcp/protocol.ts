@@ -59,6 +59,7 @@ export type Logger = (...parts: unknown[]) => void;
 export const INSTRUCTIONS = `Reads and changes the user's Vial keyboard (keymap, layers, tap dance, combos, macros, layer names, .vil files) through the ViaLink app, on the keyboard open in ViaLink. Changes show up live in ViaLink's window and go into its undo history.
 - Start with list_keyboards, then get_keymap or get_layer before proposing changes.
 - Only write when the user asked for the change. Batch several key changes into one set_keys call.
+- Encoders (knobs) are not keys: change what turning one sends with set_encoders. Pressing one is a key (set_key).
 - Keycodes are QMK expressions (KC_A, LCTL(KC_C), LT(1, KC_SPC), MO(2), TD(0), M1).
 - Before the first write ViaLink saves a .vil backup and reports its path; tell the user.
 - If a write says the keyboard is locked, tell the user which keys to hold, and only call unlock once they agree.

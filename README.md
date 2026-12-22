@@ -227,8 +227,8 @@ ids, hook dependencies, groups).
 
 The desktop app can serve the [Model Context Protocol](https://modelcontextprotocol.io) (MCP), so
 AI apps (Claude, ChatGPT, local models, …) can read and change the keyboard open in ViaLink:
-keymap, layers, layer names, tap dance, combos, macros, key overrides, QMK settings, lighting and
-`.vil` files (25 tools, `src/mcp/tools.ts`). The AI's changes go through the app's one connection
+keymap, encoders, layers, layer names, tap dance, combos, macros, key overrides, QMK settings, lighting and
+`.vil` files (26 tools, `src/mcp/tools.ts`). The AI's changes go through the app's one connection
 to the keyboard, show up live in the window and go into its undo history, so ViaLink and the AI
 never fight over the device.
 
@@ -245,7 +245,7 @@ set the port and an optional token and show what to paste into each client.
   requests need `Authorization: Bearer <token>`. Settings are in `mcp.json` in the app's config
   folder (mode 0600).
 - **Safety**: a `.vil` backup (plus `.vialink`) before the first write to a keyboard, in the app's
-  data folder under `mcp/backups/`; keycodes checked before writing; `set_keys` all or nothing;
+  data folder under `mcp/backups/`; keycodes checked before writing; `set_keys` and `set_encoders` all or nothing;
   ViaLink never unlocks the keyboard on its own. A tool that names another keyboard than the one
   open is refused; with none open, a tool opens the only connected keyboard (or the one it names).
 

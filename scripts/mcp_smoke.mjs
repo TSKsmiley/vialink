@@ -4,7 +4,7 @@
 // bundles the server, starts it on a free port, and talks to it the two ways
 // AI apps do: through the stdio bridge (plugin/vialink/bridge/) for the tool
 // checks (initialize, tools/list, reads, a write with its automatic backup,
-// undo, batch writes, tap dance, combo, macro, layer name, .vil export and
+// undo, batch writes, encoders, tap dance, combo, macro, layer name, .vil export and
 // load, and the locked-board error), and over HTTP directly for the
 // endpoint's rules (Host, Origin, token, 202, 405, 404).
 // `pnpm mcp:smoke` runs it; exits 1 on a failure.
@@ -212,6 +212,66 @@ const keyAt = (layout, layer, row, col) =>
   );
   const undoBatch = await s.call("undo_last");
   check("the batch is one undo step", /Arrows on Lower/.test(undoBatch.data.undone ?? ""), undoBatch.text);
+
+  // Encoders: the demo KLOR has volume on the left knob (0) and tracks on the right (1).
+  const knobs = info.encoders;
+  check(
+    "get_keyboard_info says where the knobs are",
+    knobs.length === 2 && knobs[0].side === "left" && knobs[1].side === "right",
+    JSON.stringify(knobs),
+  );
+  check(
+    "…and which key is likely their push button",
+    knobs[0].likely_press_key?.row === 3 &&
+      knobs[0].likely_press_key?.col === 5 &&
+      knobs[1].likely_press_key?.row === 7 &&
+      knobs[1].likely_press_key?.col === 5,
+    JSON.stringify(knobs),
+  );
+  const encoderAt = async (layer, index) => {
+    const e = (await s.call("get_layer", { layer })).data.encoders[index];
+    return `${e.counter_clockwise.keycode} ${e.clockwise.keycode}`;
+  };
+  const reversed = await s.call("set_encoders", {
+    changes: [{ layer: 0, encoder: 0, counter_clockwise: "KC_VOLU", clockwise: "KC_VOLD" }],
+  });
+  check("set_encoders reverses a knob", (await encoderAt(0, 0)) === "KC_VOLU KC_VOLD", reversed.text);
+  const oneWay = await s.call("set_encoders", {
+    label: "Scroll knobs",
+    changes: [
+      { layer: 0, encoder: 1, clockwise: "KC_WH_D" },
+      { layer: 1, encoder: 0, counter_clockwise: "KC_LEFT", clockwise: "KC_RIGHT" },
+    ],
+  });
+  check(
+    "set_encoders keeps a direction left out, and writes several layers",
+    (await encoderAt(0, 1)) === "KC_MPRV KC_WH_D" && (await encoderAt(1, 0)) === "KC_LEFT KC_RIGHT",
+    oneWay.text,
+  );
+  const badKnob = await s.call("set_encoders", {
+    changes: [
+      { layer: 0, encoder: 0, clockwise: "KC_A" },
+      { layer: 0, encoder: 1, clockwise: "NOT_A_KEY" },
+    ],
+  });
+  check(
+    "set_encoders writes nothing when one keycode is bad",
+    badKnob.error && (await encoderAt(0, 0)) === "KC_VOLU KC_VOLD",
+    badKnob.text,
+  );
+  const noKnob = await s.call("set_encoders", { changes: [{ layer: 0, encoder: 2, clockwise: "KC_A" }] });
+  check("an encoder that isn't there is refused", noKnob.error && /does not exist/.test(noKnob.text));
+  const noTurn = await s.call("set_encoders", { changes: [{ layer: 0, encoder: 0 }] });
+  check("a change without a direction is refused", noTurn.error, noTurn.text);
+  const undoKnobs = await s.call("undo_last");
+  await s.call("undo_last");
+  check(
+    "each set_encoders call is one undo step",
+    /Scroll knobs/.test(undoKnobs.data.undone ?? "") &&
+      (await encoderAt(0, 0)) === "KC_VOLD KC_VOLU" &&
+      (await encoderAt(0, 1)) === "KC_MPRV KC_MNXT",
+    undoKnobs.text,
+  );
 
   const td = await s.call("set_tap_dance", {
     index: 1,

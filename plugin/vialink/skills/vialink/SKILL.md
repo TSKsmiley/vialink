@@ -1,6 +1,6 @@
 ---
 name: vialink
-description: This skill should be used when the user asks about or wants to change their Vial keyboard, such as "what's on layer 2", "remap caps lock to escape", "add a combo for J+K", "make a tap dance", "swap layers 1 and 2", "rename my layers", "back up my keymap", "load this .vil", or anything about their keymap, layers, combos, tap dances, macros, key overrides, QMK settings or RGB lighting.
+description: This skill should be used when the user asks about or wants to change their Vial keyboard, such as "what's on layer 2", "remap caps lock to escape", "add a combo for J+K", "make a tap dance", "swap layers 1 and 2", "rename my layers", "make the left knob control volume", "my knob turns the wrong way", "back up my keymap", "load this .vil", or anything about their keymap, layers, knobs (rotary encoders), combos, tap dances, macros, key overrides, QMK settings or RGB lighting.
 ---
 
 # ViaLink keyboard
@@ -13,6 +13,7 @@ Read and change the user's Vial keyboard with the `vialink` connector's tools. T
 2. Read before proposing a change: `get_keymap` for the whole board, or `get_layer` for one layer drawn as a picture. Refer to keys by what the user sees (layer and position or legend), not by matrix coordinates.
 3. Write only when the user asked for the change. Say what will change, then do it:
    - One key: `set_key`. Several keys: one `set_keys` call. It writes all or nothing and is a single undo step.
+   - Encoders (knobs, dials): `set_encoders` sets what turning one sends, per layer, counter-clockwise and clockwise. `get_keyboard_info` says which index is on which side of the board. If a knob turns the wrong way, swap its two directions. If it does nothing on a layer, look for `KC_NO` there (`KC_TRNS` falls through to the layer below). Pressing a knob is a normal key: use `set_key` on its `likely_press_key`, and check with the user that it is the right key.
    - Layers: `copy_layer`, `swap_layers`, `clear_layer`, `set_layer_name` (layer names need the Theis194 layer-names firmware).
    - `set_tap_dance`, `set_combo`, `set_macro`.
    - `load_vil` restores a .vil file. Run it with `dry_run: true` first and show the user the list of changes.
