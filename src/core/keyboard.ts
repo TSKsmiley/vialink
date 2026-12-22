@@ -341,7 +341,7 @@ export class Keyboard {
     await this.ensureUnlockedFor(code);
     await this.queue.request(vialSetEncoder.encode(layer, index, direction, code));
     this.encoderMap.set(id, code);
-    const turn = direction === 0 ? "clockwise" : "counter-clockwise";
+    const turn = direction === 0 ? "counter-clockwise" : "clockwise";
     this.history.record({
       label: `Layer ${layer}, encoder ${index} ${turn}: ${this.codeName(old)} → ${this.codeName(code)}`,
       undo: () => this.setEncoder(layer, index, direction, old),

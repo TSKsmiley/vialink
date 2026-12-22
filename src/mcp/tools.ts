@@ -22,6 +22,7 @@ import { tapDanceOf, type TapDanceEntry } from "../core/extensions/tap-dance.api
 import { BUILTIN_EXTENSIONS } from "../core/extensions/index.ts";
 import type { Keyboard } from "../core/keyboard.ts";
 import { layerKeyOf, visibleKeys, visiblePositions } from "../core/layerInfo.ts";
+import { placeLayout, shapeBox } from "../core/definition/geometry.ts";
 import { clearLayer, planPaste, snapshotLayer, swapLayers } from "../core/layers.ts";
 import { runUnlock } from "../core/unlock.ts";
 import { planLayoutRestore, readLayoutFile, saveVialink, type LayoutRestorePlan } from "../core/vialink.ts";
@@ -156,9 +157,52 @@ function layerKeys(kb: Keyboard, layer: number) {
   }));
 }
 
+interface EncoderPlace {
+  index: number;
+  side?: "left" | "centre" | "right";
+  /** The drawn centre, in key units from the layout's top left. */
+  position?: { x: number; y: number };
+  likely_press_key?: { row: number; col: number };
+}
+
+/** An encoder's push button is drawn against it; a key further off (in key units) is just a neighbour. */
+const PRESS_REACH = 1.25;
+
+/**
+ * Where each encoder sits, so a model can tell "the left knob" from its index:
+ * the side of the board as drawn, and the key drawn next to it, which on most
+ * boards is the encoder's push button (Vial definitions don't say so). Both are
+ * left out when unknown, e.g. for an encoder the layout options hide.
+ */
+function encoderPlaces(kb: Keyboard): EncoderPlace[] {
+  const placed = placeLayout(kb.keys, kb.encoders, kb.layoutChoices);
+  const keys = placed.keys.map((p) => ({ row: p.shape.row, col: p.shape.col, box: shapeBox(p) }));
+  return kb.encoderIndices.map((index) => {
+    const boxes = placed.encoders.filter((p) => p.shape.index === index).map(shapeBox);
+    if (boxes.length === 0) return { index };
+    // The two directions are drawn side by side: the encoder is between them.
+    const cx = boxes.reduce((sum, b) => sum + b.cx, 0) / boxes.length;
+    const cy = boxes.reduce((sum, b) => sum + b.cy, 0) / boxes.length;
+    const off = cx - placed.width / 2;
+    const side = Math.abs(off) < 0.5 ? "centre" : off < 0 ? "left" : "right";
+    let near: { row: number; col: number; distance: number } | null = null;
+    for (const { row, col, box } of keys) {
+      const distance = Math.min(...boxes.map((b) => Math.hypot(box.cx - b.cx, box.cy - b.cy)));
+      if (distance <= PRESS_REACH && (!near || distance < near.distance)) near = { row, col, distance };
+    }
+    return {
+      index,
+      side,
+      position: { x: Math.round(cx * 100) / 100, y: Math.round(cy * 100) / 100 },
+      ...(near ? { likely_press_key: { row: near.row, col: near.col } } : {}),
+    };
+  });
+}
+
 function layerEncoders(kb: Keyboard, layer: number) {
-  return kb.encoderIndices.map((index) => ({
+  return encoderPlaces(kb).map(({ index, side }) => ({
     index,
+    ...(side ? { side } : {}),
     counter_clockwise: keyInfo(kb, kb.getEncoder(layer, index, 0) ?? 0),
     clockwise: keyInfo(kb, kb.getEncoder(layer, index, 1) ?? 0),
   }));
@@ -316,7 +360,7 @@ export function makeTools(host: ToolHost): Tool[] {
     {
       name: "get_keyboard_info",
       description:
-        "Facts about a keyboard: name, protocols, matrix size, layer count, layer names, layout options, encoders, which Vial features it has (tap dance, combos, macros, key overrides, QMK settings, lighting, layer names), lock state with the keys that unlock it, and undo history.",
+        "Facts about a keyboard: name, protocols, matrix size, layer count, layer names, layout options, encoders (knobs: index, side of the board, and the key next to each, which is likely its push button), which Vial features it has (tap dance, combos, macros, key overrides, QMK settings, lighting, layer names), lock state with the keys that unlock it, and undo history.",
       inputSchema: schema({}),
       annotations: { title: "Keyboard info", ...READ },
       run: async (args) => {
@@ -334,7 +378,7 @@ export function makeTools(host: ToolHost): Tool[] {
           matrix: { rows: kb.rows, cols: kb.cols },
           keys: visiblePositions(kb).length,
           layers: Array.from({ length: kb.layers }, (_, l) => ({ layer: l, name: layerName(kb, l) })),
-          encoders: kb.encoderIndices.length,
+          encoders: encoderPlaces(kb),
           layout_options: labels.map((label, i) =>
             typeof label === "string"
               ? { option: label, value: choices[i] === 1 }
@@ -359,7 +403,7 @@ export function makeTools(host: ToolHost): Tool[] {
     {
       name: "get_keymap",
       description:
-        "The whole keymap: every layer (with its name, on firmware that has layer names), each key by position index (reading order), matrix row/col, its keycode as a QMK expression (e.g. LT1(KC_SPACE)) and what it does in words, plus encoders. Use get_layer for one layer with a picture of the layout.",
+        "The whole keymap: every layer (with its name, on firmware that has layer names), each key by position index (reading order), matrix row/col, its keycode as a QMK expression (e.g. LT1(KC_SPACE)) and what it does in words, plus what each encoder (knob) sends per direction. Use get_layer for one layer with a picture of the layout.",
       inputSchema: schema({}),
       annotations: { title: "Get keymap", ...READ },
       run: async (args) => {
@@ -378,7 +422,7 @@ export function makeTools(host: ToolHost): Tool[] {
     {
       name: "get_layer",
       description:
-        "One layer: a plain-text picture of the physical layout (one line per row, '|' between split halves) plus each key's position index, row/col, keycode and meaning.",
+        "One layer: a plain-text picture of the physical layout (one line per row, '|' between split halves) plus each key's position index, row/col, keycode and meaning, and what each encoder (knob) sends per direction.",
       inputSchema: schema({ layer: LAYER }, ["layer"]),
       annotations: { title: "Get layer", ...READ },
       run: async (args) => {
@@ -662,6 +706,89 @@ export function makeTools(host: ToolHost): Tool[] {
               col: p.col,
               before: before[i].keycode,
               after: keyInfo(kb, kb.getKey(p.layer, p.row, p.col) ?? 0),
+            })),
+          },
+          backup,
+          conn.guard.takeNotices(),
+        );
+      },
+    },
+    {
+      name: "set_encoders",
+      description:
+        "Change what turning the encoders (knobs, dials, rotary encoders) sends, per layer and direction. A direction left out keeps its keycode; to reverse a knob, give both directions swapped. KC_TRNS falls through to the layer below. All changes are ONE undo step, all or nothing, and every keycode is checked before anything is written. Take `encoder` from get_keyboard_info or get_layer, which also say which side of the board it is on. Pressing a knob is a normal key: change that with set_key.",
+      inputSchema: schema(
+        {
+          changes: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "object",
+              properties: {
+                layer: LAYER,
+                encoder: { type: "integer", minimum: 0, description: "Encoder index, 0-based." },
+                counter_clockwise: { ...KEYCODE, description: `Turning left. ${KEYCODE.description}` },
+                clockwise: { ...KEYCODE, description: `Turning right. ${KEYCODE.description}` },
+              },
+              required: ["layer", "encoder"],
+              additionalProperties: false,
+            },
+          },
+          label: { type: "string", description: "Name of the undo step, e.g. 'Volume on the left knob'." },
+        },
+        ["changes"],
+      ),
+      annotations: { title: "Set encoders (knobs)", ...WRITE },
+      run: async (args) => {
+        const { kb, conn } = await open(args);
+        const indices = kb.encoderIndices;
+        if (indices.length === 0) throw new ToolError("This keyboard has no encoders.");
+        if (!Array.isArray(args.changes) || args.changes.length === 0)
+          throw new ToolError("changes must be a non-empty list");
+        const plan = (args.changes as Record<string, unknown>[]).map((c, i) => {
+          if (!c || typeof c !== "object") throw new ToolError(`change ${i} must be an object`);
+          const layer = int(c, "layer");
+          checkLayer(kb, layer);
+          const encoder = int(c, "encoder");
+          if (!indices.includes(encoder))
+            throw new ToolError(
+              `Encoder ${encoder} does not exist: this keyboard has ${indices.join(", ")}.`,
+            );
+          const code = (name: string) =>
+            c[name] === undefined ? undefined : parseKeycode(kb, c[name], `change ${i} ${name}`);
+          const codes = [code("counter_clockwise"), code("clockwise")] as const;
+          if (codes[0] === undefined && codes[1] === undefined)
+            throw new ToolError(`change ${i} needs counter_clockwise, clockwise or both`);
+          return { layer, encoder, codes };
+        });
+        const now = (p: (typeof plan)[number]) => ({
+          counter_clockwise: keyInfo(kb, kb.getEncoder(p.layer, p.encoder, 0) ?? 0),
+          clockwise: keyInfo(kb, kb.getEncoder(p.layer, p.encoder, 1) ?? 0),
+        });
+        const before = plan.map(now);
+        const label =
+          typeof args.label === "string" && args.label
+            ? args.label
+            : plan.length === 1
+              ? `Set encoder ${plan[0].encoder} on layer ${plan[0].layer}`
+              : `Set ${plan.length} encoders`;
+        const { backup } = await conn.guard.run(kb, {}, () =>
+          kb.history.atomic(label, async () => {
+            for (const { layer, encoder, codes } of plan) {
+              for (const direction of [0, 1] as const) {
+                const code = codes[direction];
+                if (code !== undefined) await kb.setEncoder(layer, encoder, direction, code);
+              }
+            }
+          }),
+        );
+        return withBackup(
+          {
+            changed: plan.map((p, i) => ({
+              layer: p.layer,
+              encoder: p.encoder,
+              before: before[i],
+              after: now(p),
             })),
           },
           backup,
@@ -971,7 +1098,7 @@ export function makeTools(host: ToolHost): Tool[] {
     {
       name: "undo_last",
       description:
-        "Undo the most recent change in ViaLink's undo history: a change made through these tools (one set_key, set_keys batch, layer operation, tap dance, combo, macro, rename or file load) or one the user made in ViaLink's window. Repeat to go further back. get_keyboard_info shows what undo and redo would do.",
+        "Undo the most recent change in ViaLink's undo history: a change made through these tools (one set_key, set_keys or set_encoders batch, layer operation, tap dance, combo, macro, rename or file load) or one the user made in ViaLink's window. Repeat to go further back. get_keyboard_info shows what undo and redo would do.",
       inputSchema: schema({}),
       annotations: {
         title: "Undo",

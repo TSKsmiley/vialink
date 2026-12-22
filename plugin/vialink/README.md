@@ -24,7 +24,8 @@ undo history, and ViaLink and Claude never fight over the keyboard.
 
 - Before the first write to a keyboard, ViaLink saves a `.vil` backup (with a `.vialink` next to
   it) in its data folder under `mcp/backups/` and reports the path.
-- Bad keycodes are refused before anything is written. `set_keys` writes all of its keys or none.
+- Bad keycodes are refused before anything is written. `set_keys` and `set_encoders` write
+  all of their changes or none.
 - `undo_last` and `redo_last` walk ViaLink's undo history; ViaLink's own Undo button works too.
 - ViaLink never unlocks the keyboard on its own. Writes that need it say which keys to hold.
 - The server listens on 127.0.0.1 only and refuses web pages (Host and Origin checks); a token
@@ -35,7 +36,8 @@ undo history, and ViaLink and Claude never fight over the keyboard.
 | Read                                         | Write                                                 |
 | -------------------------------------------- | ----------------------------------------------------- |
 | `list_keyboards`, `get_keyboard_info`        | `set_key`, `set_keys`                                 |
-| `get_keymap`, `get_layer`                    | `copy_layer`, `swap_layers`, `clear_layer`            |
+| `get_keymap`, `get_layer`                    | `set_encoders` (what turning a knob sends)            |
+|                                              | `copy_layer`, `swap_layers`, `clear_layer`            |
 | `get_tap_dances`, `get_combos`, `get_macros` | `set_layer_name`                                      |
 | `get_key_overrides`, `get_qmk_settings`      | `set_tap_dance`, `set_combo`, `set_macro`             |
 | `get_lighting`, `export_vil`                 | `load_vil` (with `dry_run`), `undo_last`, `redo_last` |
