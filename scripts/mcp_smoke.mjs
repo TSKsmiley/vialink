@@ -161,6 +161,16 @@ const keyAt = (layout, layer, row, col) =>
   );
   if (verbose) console.log(layer.picture);
 
+  const image = (await s.call("get_layer_image", { layer: 1, include_svg: true })).data;
+  check(
+    "get_layer_image saves an SVG of the layer",
+    /\.svg$/.test(image.file ?? "") &&
+      existsSync(image.file) &&
+      /^<svg /.test(image.svg ?? "") &&
+      (image.svg.match(/<g class="key/g) ?? []).length >= 40,
+    image.file,
+  );
+
   const bad = await s.call("set_key", { layer: 0, row: 0, col: 1, keycode: "KC_NOPE" });
   check(
     "an invalid keycode is refused before anything is written",

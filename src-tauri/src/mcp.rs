@@ -700,6 +700,29 @@ pub fn mcp_save_layout(
     write_pair(&dir.join(format!("{base}.vil")), &vil, &vialink)
 }
 
+/// Saves a picture of a layer (get_layer_image) as <app data>/mcp/exports/<base>.svg.
+#[tauri::command]
+pub fn mcp_save_image(app: AppHandle, base: String, svg: String) -> Result<String, String> {
+    let safe = !base.is_empty()
+        && !base.starts_with('.')
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !safe {
+        return Err(format!("bad file name {base}"));
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("mcp")
+        .join("exports");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(format!("{base}.svg"));
+    std::fs::write(&path, svg).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
 /// Saves a layout where the user asked: a .vil path, with the .vialink next to it.
 #[tauri::command]
 pub fn mcp_write_layout(

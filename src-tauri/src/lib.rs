@@ -118,6 +118,7 @@ pub fn run() {
             mcp::mcp_respond,
             mcp::mcp_save_layout,
             mcp::mcp_write_layout,
+            mcp::mcp_save_image,
             mcp::mcp_read_layout,
             mcp::mcp_data_folder,
             mcp::mcp_bridge_script,

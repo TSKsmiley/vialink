@@ -10,7 +10,7 @@ Read and change the user's Vial keyboard with the `vialink` connector's tools. T
 ## Workflow
 
 1. Call `list_keyboards` first. The tools act on the keyboard marked `open_in_vialink`. If none is open and several are connected, ask which one, then pass its `path` to the next call (ViaLink opens it).
-2. Read before proposing a change: `get_keymap` for the whole board, or `get_layer` for one layer drawn as a picture. Refer to keys by what the user sees (layer and position or legend), not by matrix coordinates.
+2. Read before proposing a change: `get_keymap` for the whole board, or `get_layer` for one layer drawn as a picture. To show the user a layer, `get_layer_image` saves it as an SVG picture and returns the file's path. Refer to keys by what the user sees (layer and position or legend), not by matrix coordinates.
 3. Write only when the user asked for the change. Say what will change, then do it:
    - One key: `set_key`. Several keys: one `set_keys` call. It writes all or nothing and is a single undo step.
    - Layers: `copy_layer`, `swap_layers`, `clear_layer`, `set_layer_name` (layer names need the Theis194 layer-names firmware).

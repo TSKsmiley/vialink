@@ -26,6 +26,7 @@ import { clearLayer, planPaste, snapshotLayer, swapLayers } from "../core/layers
 import { runUnlock } from "../core/unlock.ts";
 import { planLayoutRestore, readLayoutFile, saveVialink, type LayoutRestorePlan } from "../core/vialink.ts";
 import { applyVilRestore, parseVil, planVilRestore, saveVil } from "../core/vil.ts";
+import { layerSvg } from "./layerImage.ts";
 import { slug, stamp, unlockKeys, type SavedLayout, type ToolHost } from "./host.ts";
 import { ToolError, type Tool } from "./protocol.ts";
 
@@ -392,6 +393,37 @@ export function makeTools(host: ToolHost): Tool[] {
           keys: layerKeys(kb, layer),
           ...(kb.encoderIndices.length > 0 ? { encoders: layerEncoders(kb, layer) } : {}),
         };
+      },
+    },
+    {
+      name: "get_layer_image",
+      description: `A picture of one layer: the keyboard drawn as ViaLink draws it, with each key cap's label (▽ = transparent, blue = layer keys, grey = no key), saved as an SVG file in ${host.dataFolder}, exports/. Returns the file's path, so the picture can be shown to the user. Set include_svg to also return the SVG text (for apps that can't open files).`,
+      inputSchema: schema(
+        { layer: LAYER, include_svg: { type: "boolean", description: "Also return the SVG text." } },
+        ["layer"],
+      ),
+      annotations: {
+        title: "Get layer image",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      run: async (args) => {
+        const { kb } = await open(args);
+        const layer = int(args, "layer");
+        checkLayer(kb, layer);
+        const name = layerName(kb, layer);
+        const svg = layerSvg(kb, layer, `${kb.name} · layer ${layer}${name ? ` · ${name}` : ""}`);
+        let file: string;
+        try {
+          file = await host.saveImage(`${stamp()}_${slug(kb.name)}_layer${layer}`, svg);
+        } catch (err) {
+          throw new ToolError(
+            `Could not save the picture: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        return { layer, name, file, ...(args.include_svg ? { svg } : {}) };
       },
     },
     {
