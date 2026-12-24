@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Loaded extensions as ViaLink extensions: each file the user loaded (store.ts)
-// becomes a "compatible" KeyboardExtension, which has no device access, and an
+// becomes a KeyboardExtension of the group it asked for (only "compatible" ones load
+// without a permission; the others may send commands, see types.ts), and an
 // AppExtension with its view. Its core part (core.ts: probe, hooks, marks, tasks)
 // and its view each run the file in a sandbox (sandbox.ts); the keyboard sees an
 // ordinary extension. ViaLink-only.
 
-import type { CompatibleExtension, KeyboardExtension } from "../../../core/extensions/types.ts";
+import type { HostContext, KeyboardExtension } from "../../../core/extensions/types.ts";
 import type { Decorations } from "../commands.ts";
 import type { AppExtension, ExtensionPanel, PanelProps } from "../registry.tsx";
 import { LoadedView } from "./LoadedView.tsx";
@@ -15,7 +16,7 @@ import { loadedRecords, type LoadedRecord } from "./store.ts";
 
 interface Entry {
   record: LoadedRecord;
-  core: CompatibleExtension<object>;
+  core: KeyboardExtension<object>;
   ui: AppExtension;
 }
 
@@ -37,16 +38,20 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 function entryFor(record: LoadedRecord): Entry {
   const known = entries.get(record.id);
   if (known && known.record === record) return known;
-  const core: CompatibleExtension<object> = {
+  const core = {
     id: record.id,
     name: record.name,
     description: record.description,
-    group: "compatible",
+    group: record.group,
+    ...(record.group === "nonstandard" && {
+      commands: record.commands.map((c) => ({ ...c, reply: () => null })),
+      firmware: record.firmware,
+    }),
     requires: record.requires,
     optional: record.optional,
     conflicts: record.conflicts,
     hooks: hookHandlers(record),
-    async probe(ctx) {
+    async probe(ctx: HostContext) {
       problems.delete(record.id);
       // A file with only a view has no core part to run.
       if (!record.probe && record.hooks.length === 0 && !record.marks) return {};
@@ -57,7 +62,7 @@ function entryFor(record: LoadedRecord): Entry {
         return null;
       }
     },
-  };
+  } as KeyboardExtension<object>;
   const panels: ExtensionPanel[] = record.view
     ? [
         {

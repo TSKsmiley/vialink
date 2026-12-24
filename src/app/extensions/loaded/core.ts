@@ -17,6 +17,8 @@ import { RUN_TIMEOUT_MS, type Sandbox, type SandboxOpener } from "./sandbox.ts";
 
 const NO_MARKS: Marks = { keycap: {}, layerCard: {} };
 const MAX_REASON = 300;
+/** How long a probe that reads from the keyboard may take. */
+const DEVICE_PROBE_TIMEOUT_MS = 20_000;
 /** Most vetoes or questions one handler may give. */
 const MAX_REASONS = 5;
 
@@ -26,6 +28,8 @@ export class CoreRun {
   sandbox: Sandbox | null = null;
   /** True once it stopped, by itself or because the extension was turned off. */
   stopped = false;
+  /** How often the extension said it changed (ctx.changed), so its view asks again. */
+  revision = 0;
 
   constructor(
     private readonly name: string,
@@ -47,6 +51,12 @@ export class CoreRun {
       `${this.name} stopped working: ${reason} Turn it off and on in Extensions to start it again.`,
     );
     this.ctx.changed();
+  }
+
+  /** A member of what the probe returned, for the extension's view: calls it, or reads it. */
+  callState(name: string, args: unknown[]): Promise<unknown> {
+    if (this.stopped || !this.sandbox) return Promise.reject(new Error("The extension has stopped."));
+    return this.sandbox.run({ what: "state", name, args });
   }
 
   /** Has hook handler `n` handle `event`; null when the extension has stopped. */
@@ -102,11 +112,21 @@ export class CoreRun {
  */
 export async function startCore(
   open: SandboxOpener,
-  info: Pick<ManifestInfo, "name">,
+  info: Pick<ManifestInfo, "name" | "group">,
   source: string,
   ctx: HostContext,
 ): Promise<CoreRun | null> {
   const run = new CoreRun(info.name, ctx);
+  const device = info.group !== "compatible";
+  // Reading a lot from the keyboard takes a while.
+  const timeout = device ? DEVICE_PROBE_TIMEOUT_MS : RUN_TIMEOUT_MS;
+  const watched: HostContext = {
+    ...ctx,
+    changed: () => {
+      run.revision++;
+      ctx.changed();
+    },
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const runs = await new Promise<unknown>((resolve, reject) => {
@@ -115,15 +135,16 @@ export async function startCore(
         reject(new Error("It was turned off."));
       });
       timer = setTimeout(
-        () => reject(new Error(`It didn't answer within ${RUN_TIMEOUT_MS / 1000} seconds.`)),
-        RUN_TIMEOUT_MS,
+        () => reject(new Error(`It didn't answer within ${timeout / 1000} seconds.`)),
+        timeout,
       );
       let started = false;
       let told = "";
       run.sandbox = open({
         mode: "core",
         source,
-        ctx,
+        ctx: watched,
+        access: { device },
         name: info.name,
         container: document.body,
         hidden: true,

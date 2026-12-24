@@ -5,6 +5,8 @@
 
 import { findCycle } from "../../../core/extensions/manifest.ts";
 import type { KeyboardExtension } from "../../../core/extensions/types.ts";
+import { CMD_VIA_VIAL_PREFIX, CMD_VIAL_DYNAMIC_ENTRY_OP } from "../../../core/protocol/constants.ts";
+import { isStandardCommand } from "../../../core/protocol/standard.ts";
 import { LOADED_HOOKS } from "./core.ts";
 import type { ManifestInfo } from "./runtime.ts";
 
@@ -25,7 +27,16 @@ let records: LoadedRecord[] | null = null;
 const listeners = new Set<() => void>();
 
 /** What a file kept by an earlier version of the loader didn't say. */
-const NOTHING_MORE = { requires: [], optional: [], conflicts: [], hooks: [], marks: false };
+const NOTHING_MORE = {
+  requires: [],
+  optional: [],
+  conflicts: [],
+  hooks: [],
+  marks: false,
+  group: "compatible",
+  commands: [],
+  firmware: null,
+};
 
 function isManifest(x: unknown): x is ManifestInfo {
   if (!x || typeof x !== "object") return false;
@@ -44,7 +55,20 @@ function isManifest(x: unknown): x is ManifestInfo {
       (h: { hook?: unknown; phase?: unknown } | null) =>
         !!h && typeof h.hook === "string" && ["before", "filter", "after"].includes(h.phase as string),
     ) &&
-    typeof r.marks === "boolean"
+    typeof r.marks === "boolean" &&
+    ["compatible", "standard", "nonstandard"].includes(r.group as string) &&
+    Array.isArray(r.commands) &&
+    r.commands.every(
+      (c: { name?: unknown; kind?: unknown; bytes?: unknown } | null) =>
+        !!c &&
+        typeof c.name === "string" &&
+        (c.kind === "read" || c.kind === "write") &&
+        Array.isArray(c.bytes) &&
+        c.bytes.every((b) => Number.isInteger(b) && b >= 0 && b <= 0xff),
+    ) &&
+    (r.firmware === null ||
+      (typeof r.firmware === "object" &&
+        Object.values(r.firmware as object).every((v) => typeof v === "string")))
   );
 }
 
@@ -150,6 +174,38 @@ export function manifestProblem(info: ManifestInfo): string | null {
     const owner = hook.slice(0, hook.indexOf("."));
     if (owner !== "layer" && !requires.includes(owner) && !optional.includes(owner)) {
       return `It handles ${hook} without listing "${owner}" in requires or optional.`;
+    }
+  }
+  return commandsProblem(info);
+}
+
+/**
+ * VIA commands a file may not declare, whatever the user allows: each wipes
+ * settings or stops the keyboard, and ViaLink itself never sends them. (via.h:
+ * keymap reset, EEPROM reset, jump to bootloader, macro reset.)
+ */
+const NEVER: readonly number[] = [0x06, 0x0a, 0x0b, 0x10];
+const MAX_COMMANDS = 32;
+
+function commandsProblem({ group, commands, firmware }: ManifestInfo): string | null {
+  if (group !== "nonstandard") {
+    return commands.length > 0 ? 'Only a "nonstandard" extension declares commands.' : null;
+  }
+  if (!firmware || !firmware.label || !/^https:\/\/[^\s]+$/.test(firmware.url)) {
+    return 'A "nonstandard" extension needs firmware: { label, url }, with an https link.';
+  }
+  if (commands.length === 0) return 'A "nonstandard" extension declares its commands.';
+  if (commands.length > MAX_COMMANDS) return `It declares more than ${MAX_COMMANDS} commands.`;
+  for (const { name, bytes } of commands) {
+    const what = `Its command "${name.slice(0, 60)}"`;
+    if (!name || name.length > 60) return "A command's name must be 1 to 60 characters.";
+    // Enough bytes to tell the command: FE is Vial's prefix, FE 0D its dynamic entries.
+    const needed = bytes[0] !== CMD_VIA_VIAL_PREFIX ? 1 : bytes[1] !== CMD_VIAL_DYNAMIC_ENTRY_OP ? 2 : 3;
+    if (bytes.length < needed || bytes.length > 32)
+      return `${what} needs the ${needed} bytes that identify it.`;
+    if (NEVER.includes(bytes[0])) return `${what} would reset the keyboard; extensions can't send that.`;
+    if (isStandardCommand(new Uint8Array([...bytes, 0, 0, 0]))) {
+      return `${what} is a standard Vial command; don't declare it.`;
     }
   }
   return null;

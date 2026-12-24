@@ -16,7 +16,16 @@ import { MAX_STATE_BYTES, SandboxSession } from "./host.ts";
 import { sandboxRuntime, type ManifestInfo, type SandboxMode } from "./runtime.ts";
 import { dependencyProblem, manifestProblem } from "./store.ts";
 
-const NOTHING_MORE = { requires: [], optional: [], conflicts: [], hooks: [], marks: false };
+const NOTHING_MORE = {
+  requires: [],
+  optional: [],
+  conflicts: [],
+  hooks: [],
+  marks: false,
+  group: "compatible" as const,
+  commands: [],
+  firmware: null,
+};
 const THEME = { dark: false, text: "#000", accent: "#0f766e" };
 const open: (() => void)[] = [];
 afterEach(() => open.splice(0).forEach((close) => close()));
@@ -60,10 +69,8 @@ function run(plugin: unknown, mode: SandboxMode, ctx: HostContext | null, root: 
     onResult: (v) => ((done = true), settle.resolve(v)),
     onError: (m) => (done ? errors.push(m) : ((done = true), settle.reject(new Error(m)))),
   });
-  const snapshot = session.snapshot();
-  session.markSent(snapshot);
   sandboxRuntime({
-    started: Promise.resolve({ port: channel.port2, start: { mode, source: "", snapshot } }),
+    started: Promise.resolve({ port: channel.port2, start: { mode, source: "", ...session.start() } }),
     importModule: async () => ({ default: plugin }),
     root: root as HTMLElement | null,
   });
@@ -193,6 +200,35 @@ describe("loaded extension manifest", () => {
     const other = { id: "me.other", requires: ["me.key-notes"] } as unknown as KeyboardExtension<unknown>;
     expect(dependencyProblem(info, [other])).toBeNull();
     expect(dependencyProblem({ ...info, requires: ["me.other"] }, [other])).toMatch(/in a circle/);
+  });
+
+  it("checks the commands a nonstandard file declares", () => {
+    const info: ManifestInfo = {
+      id: "me.names",
+      name: "N",
+      version: "1.0.0",
+      description: "",
+      view: null,
+      probe: true,
+      network: [],
+      ...NOTHING_MORE,
+      group: "nonstandard",
+      firmware: { label: "Fork", url: "https://example.com/fork" },
+    };
+    const sends = (...bytes: number[]) =>
+      manifestProblem({ ...info, commands: [{ name: "C", kind: "read", bytes }] });
+    expect(sends(0xfe, 0x0d, 0x09)).toBeNull();
+    expect(sends(0xfe, 0x0d)).toMatch(/3 bytes that identify it/);
+    expect(sends(0xfe)).toMatch(/2 bytes that identify it/);
+    expect(sends()).toMatch(/1 bytes that identify it/);
+    expect(sends(0x0f)).toMatch(/standard Vial command/);
+    for (const reset of [0x06, 0x0a, 0x0b, 0x10]) expect(sends(reset)).toMatch(/would reset the keyboard/);
+    expect(sends(300)).toMatch(/malformed/);
+    expect(manifestProblem(info)).toMatch(/declares its commands/);
+    expect(manifestProblem({ ...info, firmware: { label: "F", url: "javascript:1" } })).toMatch(/https link/);
+    expect(
+      manifestProblem({ ...info, group: "standard", commands: [{ name: "C", kind: "read", bytes: [1] }] }),
+    ).toMatch(/Only a "nonstandard"/);
   });
 
   it("takes only whole https sites in network: no paths, wildcards or plain http", () => {
@@ -391,6 +427,11 @@ describe("loaded extension context", () => {
     });
     const reply = new Promise<unknown>((resolve) => (channel.port2.onmessage = (e) => resolve(e.data)));
     channel.port2.postMessage({ t: "call", id: 1, m: "device.request", a: [[0x01]] });
-    expect(await reply).toEqual({ t: "reply", id: 1, ok: false, error: 'Unknown call "device.request".' });
+    expect(await reply).toEqual({
+      t: "reply",
+      id: 1,
+      ok: false,
+      error: expect.stringMatching(/^Only the core part/),
+    });
   });
 });

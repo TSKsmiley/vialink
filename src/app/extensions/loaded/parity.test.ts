@@ -16,9 +16,8 @@ import { SimulatedKeyboard } from "../../../core/sim/simulatedKeyboard.ts";
 import { RequestQueue } from "../../../core/transport/queue.ts";
 import type { Decorations } from "../commands.ts";
 import { hookHandlers, startCore, type CoreRun } from "./core.ts";
-import { SandboxSession } from "./host.ts";
-import { sandboxRuntime, type ManifestInfo } from "./runtime.ts";
-import type { SandboxOpener } from "./sandbox.ts";
+import type { ManifestInfo } from "./runtime.ts";
+import { openHere } from "./testing.ts";
 
 /** What a file's default export holds, in the types built-in extensions use. */
 interface File {
@@ -30,35 +29,6 @@ interface File {
   hooks?: HookHandler[];
   decorations?: Decorations;
 }
-
-const THEME = { dark: false, text: "#000", accent: "#0f766e" };
-
-/** openSandbox without a frame: the real runtime and host over a MessageChannel. */
-const openHere =
-  (file: File): SandboxOpener =>
-  ({ mode, ctx, name, events }) => {
-    const channel = new MessageChannel();
-    const session = new SandboxSession(ctx, name, channel.port1, () => THEME, events);
-    const snapshot = session.snapshot();
-    session.markSent(snapshot);
-    sandboxRuntime({
-      started: Promise.resolve({ port: channel.port2, start: { mode, source: "", snapshot } }),
-      importModule: async () => ({ default: file }),
-      root: null,
-    });
-    return {
-      frame: document.createElement("iframe"),
-      sync: () => session.sync(),
-      run: (job) => session.run(job),
-      get asking() {
-        return session.isAsking;
-      },
-      dispose: () => {
-        session.dispose();
-        channel.port2.close();
-      },
-    };
-  };
 
 type Mark = (layer: number, row: number, col: number) => { dot?: boolean; title?: string } | null;
 
@@ -77,7 +47,8 @@ function builtIn(file: File) {
 
 /** The file as a loaded extension: everything through the sandbox. */
 function loaded(file: File) {
-  const info: Pick<ManifestInfo, "name" | "hooks"> = {
+  const info: Pick<ManifestInfo, "name" | "hooks" | "group"> = {
+    group: "compatible",
     name: file.name,
     hooks: (file.hooks ?? []).map(({ hook, phase }) => ({ hook, phase })),
   };

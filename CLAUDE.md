@@ -76,14 +76,16 @@ without failing the release (GitHub had no macOS runner for 0.3.1); re-run it wi
   ESLint enforces all three; `manifest.test.ts` checks the manifests.
 - Built-in extensions and those loaded from a file are one thing with one API. A new part of `ctx` or
   of the manifest goes into both, with a case in `src/app/extensions/loaded/parity.test.ts`, which
-  runs the same extension both ways; what files don't have yet is listed in `docs/extensions.md`.
+  runs the same extension both ways. `builtins.test.ts` runs every built-in keyboard extension's core
+  part through the sandbox: a new one needs a case there. What files don't have yet is listed in `docs/extensions.md`.
 - Extensions loaded from a file run only in the sandbox (`src/app/extensions/loaded/`): never hand
-  them the `Keyboard`, a `DeviceContext` or anything else from the page. Every message from the
+  them the `Keyboard`, a context or anything else from the page, only answers to checked calls. Every message from the
   sandbox is untrusted: `host.ts` checks each call, and a new call needs the same checks and a test
   in `runtime.test.ts`. `runtime.ts` is sent into the sandbox as source text, so it stays
   self-contained (no imports, nothing from outside its function). Its walls (the frame's `sandbox`
   and `allow`, the sandbox policy, `frame-src 'none'` in `index.html`) are pinned in
   `loaded.test.tsx`: loosen one only on purpose. Network goes only to the sites in the file's
-  `network`, only from its view, and only after the Load dialog warned about them.
+  `network`, only from its view, and commands only from the core part of a file whose `group` isn't
+  `"compatible"`; both only after the Load dialog asked for the permission.
 - Licences: own code `GPL-2.0-or-later`; files adapted from Vialite are `GPL-2.0-only` and listed
   in `NOTICE.md`. Keep SPDX headers and credits accurate when borrowing more.

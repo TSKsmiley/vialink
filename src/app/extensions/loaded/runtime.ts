@@ -36,6 +36,8 @@ export interface StartData {
   source: string;
   /** The board, keymap and opened state; null for "manifest". */
   snapshot: Snapshot | null;
+  /** The keycodes' names (KeycodeTable.namesData), which don't change; null for "manifest". */
+  keycodes: { codes: Record<string, number>; ids: Record<number, string>; masked: number[] } | null;
 }
 
 /** The board as plain data (BoardView without the keycode table, see ctx.keycodes). */
@@ -63,10 +65,10 @@ export interface Snapshot {
   keymap: (number | null)[][][];
   /** [layer][encoder][direction]. */
   encoders: (number | null)[][][];
-  /** QMK names of the keycodes on the keymap and encoders. */
-  names: Record<number, string>;
   /** The values of the state the extension opened, by name. */
   states: Record<string, unknown>;
+  /** Counts the core part's ctx.changed() calls, so a view hears of them. */
+  revision: number;
   theme: { dark: boolean; text: string; accent: string };
 }
 
@@ -93,6 +95,15 @@ export interface ManifestInfo {
   hooks: { hook: string; phase: HookPhase }[];
   /** Whether it marks keycaps and layer cards. */
   marks: boolean;
+  /**
+   * What it may send to the keyboard, as for a built-in extension (types.ts):
+   * "compatible" nothing, "standard" Vial's standard commands, "nonstandard"
+   * also its own `commands`. ViaLink asks for permission before loading a file
+   * that isn't "compatible".
+   */
+  group: "compatible" | "standard" | "nonstandard";
+  commands: { name: string; kind: "read" | "write"; bytes: number[] }[];
+  firmware: { label: string; url: string } | null;
 }
 
 export type HookPhase = "before" | "filter" | "after";
@@ -110,7 +121,12 @@ export type Job =
   /** Handle hook `n` of the file's `hooks`; `can` names the functions the event offers. */
   | { what: "hook"; n: number; event: unknown; plan?: unknown; can: string[] }
   /** Run scheduled task `n` (the sandbox's own number for it). */
-  | { what: "task"; n: number };
+  | { what: "task"; n: number }
+  /** Undo or redo write `n` the extension recorded. */
+  | { what: "undo"; n: number }
+  | { what: "redo"; n: number }
+  /** Call `name` on what the probe returned, for the extension's own view. */
+  | { what: "state"; name: string; args: unknown[] };
 
 /** What a hook handler did, for ViaLink to carry out. */
 export interface HookOutcome {
@@ -150,6 +166,7 @@ export function sandboxRuntime(env: RuntimeEnv): void {
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
     const listeners = new Set<() => void>();
     const tasks = new Map<number, () => unknown>();
+    const writes = new Map<number, { undo: () => unknown; redo: () => unknown }>();
     let runJob: (job: Job) => Promise<unknown> = async () => {
       throw new Error("It isn't ready yet.");
     };
@@ -175,10 +192,9 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         }
         mark();
       } else if (msg.t === "run") {
-        runJob(msg.job).then(
-          (value) => send({ t: "ran", id: msg.id, ok: true, value }),
-          (err: unknown) => send({ t: "ran", id: msg.id, ok: false, error: describe(err) }),
-        );
+        runJob(msg.job)
+          .then((value) => send({ t: "ran", id: msg.id, ok: true, value }))
+          .catch((err: unknown) => send({ t: "ran", id: msg.id, ok: false, error: describe(err) }));
       }
     };
     const call = (m: string, ...a: unknown[]) =>
@@ -205,6 +221,9 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         def?.[key] !== undefined &&
         !(Array.isArray(def[key]) && list(key).every((x) => typeof x === "string")),
     );
+    const group = def?.group === undefined ? "compatible" : def.group;
+    const commands = list("commands") as ManifestInfo["commands"];
+    const firmware = def?.firmware as ManifestInfo["firmware"] | undefined;
     type Handler = { hook: string; phase: HookPhase; run: (...args: unknown[]) => unknown };
     const hooks = list("hooks") as Handler[];
     const decorations = def?.decorations as
@@ -253,7 +272,18 @@ export function sandboxRuntime(env: RuntimeEnv): void {
                               (f) => f !== undefined && typeof f !== "function",
                             ))
                         ? "decorations takes the functions keycap and layerCard."
-                        : null;
+                        : !["compatible", "standard", "nonstandard"].includes(group as string)
+                          ? 'group must be "compatible", "standard" or "nonstandard".'
+                          : (def.commands !== undefined && !Array.isArray(def.commands)) ||
+                              !commands.every(
+                                (c) =>
+                                  c &&
+                                  typeof c.name === "string" &&
+                                  (c.kind === "read" || c.kind === "write") &&
+                                  Array.isArray(c.bytes),
+                              )
+                            ? 'commands must be a list of { name, kind, bytes }, with kind "read" or "write".'
+                            : null;
     if (problem || !def) {
       send({ t: "error", message: problem ?? "" });
       return;
@@ -272,6 +302,9 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         conflicts: list("conflicts") as string[],
         hooks: hooks.map(({ hook, phase }) => ({ hook, phase })),
         marks: !!(decorations?.keycap || decorations?.layerCard),
+        group: group as ManifestInfo["group"],
+        commands: commands.map(({ name, kind, bytes }) => ({ name, kind, bytes: [...bytes] })),
+        firmware: firmware ? { label: String(firmware.label), url: String(firmware.url) } : null,
       };
       send({ t: "result", value: info });
       return;
@@ -281,7 +314,28 @@ export function sandboxRuntime(env: RuntimeEnv): void {
       if (!snap) throw new Error("No keyboard is connected.");
       return snap;
     };
-    const codeName = (code: number) => now().names[code] ?? `0x${(code >>> 0).toString(16).padStart(4, "0")}`;
+    /** The part of the keycode table (core/keycodes/table.ts) that is plain data. */
+    const keycodes = {
+      resolve(name: string): number {
+        const codes = start.keycodes?.codes ?? {};
+        if (!Object.hasOwn(codes, name)) throw new Error(`unable to resolve qmk_id=${name}`);
+        return codes[name];
+      },
+      serialize(code: number): string {
+        const { ids, masked } = start.keycodes ?? {
+          ids: {} as Record<number, string>,
+          masked: [] as number[],
+        };
+        const holds = masked.includes(code & 0xff00);
+        const outer = ids[holds ? code & 0xff00 : code];
+        const inner = holds ? ids[code & 0xff] : "";
+        return outer !== undefined && inner !== undefined
+          ? outer.split("kc").join(holds ? inner : "kc")
+          : `0x${code.toString(16)}`;
+      },
+    };
+    /** As Keyboard.codeName. */
+    const codeName = (code: number) => keycodes.serialize(code);
     const opened = new Map<string, unknown>();
     const failed = (err: unknown) => send({ t: "error", message: describe(err) });
     /** Starts a scheduled task: ViaLink's scheduler says when, the function runs here. */
@@ -305,7 +359,7 @@ export function sandboxRuntime(env: RuntimeEnv): void {
     };
     const ctx = {
       get board() {
-        return { ...now().board, codeName };
+        return { ...now().board, codeName, keycodes };
       },
       keymap: {
         get: (layer: number, row: number, col: number) => now().keymap[layer]?.[row]?.[col] ?? undefined,
@@ -348,6 +402,12 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         };
       },
       history: {
+        /** Records a write the board accepted, with how to undo and redo it (the core part only). */
+        record(write: { label: string; undo: () => unknown; redo: () => unknown }) {
+          const n = nextId++;
+          writes.set(n, write);
+          call("history.record", n, write.label).catch(failed);
+        },
         async group<T>(label: string, action: () => Promise<T>): Promise<T> {
           const id = await call("group.start", label);
           try {
@@ -386,6 +446,18 @@ export function sandboxRuntime(env: RuntimeEnv): void {
       },
     };
 
+    // Commands go through the core part, which holds what the board said; views call its state.
+    if (start.mode === "core" && group !== "compatible") {
+      Object.assign(ctx, {
+        device: {
+          request: (data: Uint8Array, options?: object) => call("device.request", data, options),
+          requestMany: (data: readonly Uint8Array[], options?: object) =>
+            call("device.requestMany", [...data], options),
+          ensureUnlocked: async (reason: string) => void (await call("device.ensureUnlocked", reason)),
+        },
+      });
+    }
+
     try {
       const runTask = async (n: number) => {
         await tasks.get(n)?.();
@@ -398,6 +470,20 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         const runs = state !== false && state !== null;
         runJob = async (job) => {
           if (job.what === "task") return runTask(job.n);
+          if (job.what === "undo" || job.what === "redo") {
+            await writes.get(job.n)?.[job.what]();
+            return undefined;
+          }
+          if (job.what === "state") {
+            const member =
+              state && typeof state === "object" && !(job.name in Object.prototype)
+                ? (state as Record<string, unknown>)[job.name]
+                : undefined;
+            if (member === undefined) throw new Error(`The extension's state has no "${job.name}".`);
+            return typeof member === "function"
+              ? await (member as (...a: unknown[]) => unknown).apply(state, job.args)
+              : member;
+          }
           const handler = hooks[job.n];
           const out: HookOutcome = { vetoes: [], confirms: [], puts: [] };
           const event: Record<string, unknown> = { ...(job.event as object) };
@@ -444,7 +530,19 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         if (!view || !env.root) throw new Error("This extension has no view.");
         env.watchErrors?.((message) => send({ t: "error", message }));
         env.watchHeight?.((px) => send({ t: "height", px }));
-        await (view.render as (root: HTMLElement, c: typeof ctx) => unknown)(env.root, ctx);
+        // What the probe returned lives in the core part: each member is a function here that
+        // asks for it (state.set(0, x), state.count()).
+        const state = new Proxy({} as Record<string, unknown>, {
+          get: (_target, name) =>
+            typeof name !== "string" || name === "then"
+              ? undefined
+              : (...args: unknown[]) => call("state.call", name, args),
+        });
+        await (view.render as (root: HTMLElement, c: typeof ctx, s: typeof state) => unknown)(
+          env.root,
+          ctx,
+          state,
+        );
         send({ t: "result", value: true });
       }
     } catch (err) {

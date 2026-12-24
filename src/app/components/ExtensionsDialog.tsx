@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import { WarningIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { APP_LEVEL_EXTENSIONS } from "../../core/extensions/index.ts";
 import { availableOn } from "../../core/extensions/manifest.ts";
@@ -490,13 +491,19 @@ export function ExtensionsDialog({
               </p>
               {offer.info.description && <p className="hint">{offer.info.description}</p>}
               <ul>
-                <li>
-                  It runs sealed off from ViaLink and can&rsquo;t send its own commands to the keyboard.
-                </li>
-                <li>
-                  It can read the keyboard&rsquo;s layout and keymap and change keys. You can undo every
-                  change it makes.
-                </li>
+                {offer.info.group === "compatible" ? (
+                  <>
+                    <li>
+                      It runs sealed off from ViaLink and can&rsquo;t send its own commands to the keyboard.
+                    </li>
+                    <li>
+                      It can read the keyboard&rsquo;s layout and keymap and change keys. You can undo every
+                      change it makes.
+                    </li>
+                  </>
+                ) : (
+                  <li>It can read the keyboard&rsquo;s layout and keymap and change keys.</li>
+                )}
                 {offer.info.view && <li>It adds &ldquo;{offer.info.view}&rdquo; to the editor.</li>}
                 {offer.info.hooks.length > 0 && (
                   <li>
@@ -507,11 +514,25 @@ export function ExtensionsDialog({
                 <li>It can keep its own data in layout files and in this browser.</li>
                 {offer.info.network.length === 0 && <li>It isn&rsquo;t allowed on the internet.</li>}
               </ul>
-              {offer.info.network.length > 0 && <NetworkWarning offer={offer} />}
+              {asksPermission(offer.info) && <Permissions offer={offer} />}
             </div>
-            <button onClick={() => setOffer(null)}>Cancel</button>
-            <button className="primary" autoFocus onClick={() => void load(offer)}>
-              {offer.replaces ? "Replace" : "Load"}
+            {/* Allowing something takes a deliberate click: Enter cancels. */}
+            <button autoFocus={asksPermission(offer.info)} onClick={() => setOffer(null)}>
+              Cancel
+            </button>
+            <button
+              className="primary"
+              autoFocus={!asksPermission(offer.info)}
+              onClick={() => void load(offer)}
+            >
+              {asksPermission(offer.info) ? "Allow and " : ""}
+              {offer.replaces
+                ? asksPermission(offer.info)
+                  ? "replace"
+                  : "Replace"
+                : asksPermission(offer.info)
+                  ? "load"
+                  : "Load"}
             </button>
           </div>
         ) : removing ? (
@@ -541,14 +562,57 @@ export function ExtensionsDialog({
   );
 }
 
+const asksPermission = (info: ManifestInfo) => info.group !== "compatible" || info.network.length > 0;
+
+/** The permissions a file needs, behind a red triangle, and the question whether to allow them. */
+function Permissions({ offer }: { offer: Offer }) {
+  const device = offer.info.group !== "compatible";
+  const both = device && offer.info.network.length > 0;
+  return (
+    <div className="extension-permissions" role="note" aria-label="Permissions">
+      <WarningIcon weight="fill" size={28} aria-hidden="true" />
+      <div>
+        <p>
+          <strong>
+            {offer.info.name} needs {both ? "these permissions" : "this permission"}
+          </strong>
+        </p>
+        {device && <DeviceWarning offer={offer} />}
+        {offer.info.network.length > 0 && <NetworkWarning offer={offer} />}
+        <p>Do you want to allow {both ? "them" : "it"}? Only load files from people you trust.</p>
+      </div>
+    </div>
+  );
+}
+
+/** What letting a file send commands means; what's new when it replaces one. */
+function DeviceWarning({ offer: { info, replaces } }: { offer: Offer }) {
+  const before = replaces?.commands.map((c) => c.bytes.join()) ?? [];
+  const isNew = replaces && replaces.group === "compatible";
+  const added = replaces && !isNew ? info.commands.filter((c) => !before.includes(c.bytes.join())) : [];
+  return (
+    <p>
+      <strong>Send commands to the keyboard.</strong> It can read and change everything Vial can, including
+      macros, which may hold passwords, and you may not be able to undo what it changes.
+      {info.commands.length > 0 && (
+        <> It also sends commands of its own: {info.commands.map((c) => c.name).join(", ")}.</>
+      )}
+      {isNew && <> New in this version.</>}
+      {added.length > 0 && <> New in this version: {added.map((c) => c.name).join(", ")}.</>}
+    </p>
+  );
+}
+
 /** What loading a file that uses the internet means; what's new when it replaces one. */
 function NetworkWarning({ offer }: { offer: Offer }) {
   const before = offer.replaces?.network ?? [];
   const added = offer.info.network.filter((site) => !before.includes(site));
   return (
-    <p className="warning extension-network" role="note">
-      <strong>It uses the internet.</strong> Its view connects to {siteList(offer.info.network)}, and anything
-      it sees can go there: this keyboard&rsquo;s layout and keymap, and the data it keeps.
+    <p>
+      <strong>Use the internet.</strong> Its view connects to {siteList(offer.info.network)}, and anything it
+      sees can go there: this keyboard&rsquo;s layout and keymap
+      {offer.info.group === "compatible" ? "" : ", what it reads from the keyboard (macros too)"}, and the
+      data it keeps.
       {offer.replaces && added.length > 0 && <> New in this version: {siteList(added)}.</>}
     </p>
   );
@@ -595,8 +659,8 @@ function LoadedSection({
       </summary>
       <p className="hint">
         Extensions you load from a .js file. Each runs sealed off from ViaLink: it can read the layout and
-        keymap and change keys, which you can undo, but it can&rsquo;t send its own commands to the keyboard.
-        It uses the internet only if its file asks to, and you&rsquo;re told where before it loads.
+        keymap and change keys, which you can undo. It sends commands to the keyboard or uses the internet
+        only if its file asks to and you allow it when you load it.
       </p>
       {items.length > 0 && (
         <ul className="extension-list">
@@ -624,6 +688,7 @@ function LoadedSection({
                 <p className="hint">
                   From {record.fileName}
                   {record.view ? `; adds “${record.view}” to the editor` : ""}
+                  {record.group === "compatible" ? "" : "; can send commands to the keyboard"}
                   {record.network.length ? `; connects to ${siteList(record.network)}` : ""}.
                 </p>
                 {line && (

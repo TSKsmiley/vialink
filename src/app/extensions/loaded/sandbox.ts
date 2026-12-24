@@ -25,7 +25,7 @@
 // See docs/extensions.md, "What the sandbox stops".
 // ViaLink-only.
 
-import { SandboxSession, type SessionEvents } from "./host.ts";
+import { SandboxSession, type SessionAccess, type SessionEvents } from "./host.ts";
 import type { HostContext } from "../../../core/extensions/types.ts";
 import { sandboxRuntime, type Job, type SandboxMode, type Snapshot } from "./runtime.ts";
 
@@ -159,6 +159,8 @@ export interface SandboxOptions {
   /** Sites it may connect to: only a view's, only after the user agreed. */
   network?: readonly string[];
   events?: SessionEvents;
+  /** What it may do beyond the calls every sandbox has. */
+  access?: SessionAccess;
 }
 
 export interface Sandbox {
@@ -205,11 +207,9 @@ export function openSandbox(options: SandboxOptions): Sandbox {
     const data = e.data as { vialink?: unknown } | null;
     if (!data || data.vialink !== "ready") return;
     const channel = new MessageChannel();
-    session = new SandboxSession(ctx, name, channel.port1, theme, events);
-    const snapshot = session.snapshot();
-    session.markSent(snapshot);
+    session = new SandboxSession(ctx, name, channel.port1, theme, events, options.access);
     frame.contentWindow!.postMessage(
-      { vialink: "start", start: { mode: options.mode, source: options.source, snapshot } },
+      { vialink: "start", start: { mode: options.mode, source: options.source, ...session.start() } },
       "*",
       [channel.port2],
     );

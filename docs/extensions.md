@@ -446,7 +446,7 @@ the example, [key-notes.js](https://vialink.dev/examples/key-notes.js) (source i
 
 A loaded extension uses the same API as the built-in ones, but runs in a sandbox, not in ViaLink's
 page: anything in the page could send any command to the keyboard over WebHID. The parts the
-sandbox has so far work the same in both, and `parity.test.ts` runs the same extension both ways to
+sandbox has so far work the same in both, and tests run the same extensions both ways to
 keep it so. What a loaded extension doesn't get yet is under
 [What only built-in extensions have](#what-only-built-in-extensions-have). This API is new and may
 still grow and change.
@@ -476,6 +476,9 @@ export default {
 
   // Optional. Hook handlers: `on(layerClear.after, …)` written out, as a file has no imports.
   hooks: [{ hook: "layer.clear", phase: "after", run: (event, ctx, state) => state.notes.set({}) }],
+
+  // Optional. Permission to send commands: see "Sending commands to the keyboard".
+  // group: "standard",
 
   // Optional. Other extensions by id, built in or loaded.
   // requires: ["layer-sharing"], optional: [], conflicts: [],
@@ -566,20 +569,74 @@ key that exists, plain data) and refuses the rest with an error that says why.
 | `ctx.changed()`                                        | Has ViaLink ask for the marks again, when they depend on something other than the keyboard or `ctx.state`.                                                                                                                               |
 | `ctx.onChange(fn)`                                     | Calls `fn` after the board, the keymap or the extension's state changed (an undo too). Returns a function that stops it.                                                                                                                 |
 
-`codeName` knows the keycodes on the keymap; for others it gives hex, and `ctx.keycodes.name`
-gives the name.
+### Sending commands to the keyboard
+
+A file that sets `group` may send commands, exactly as a built-in extension of that group (see
+[Groups](#groups-what-an-extension-may-send)):
+
+```js
+export default {
+  // …
+  group: "nonstandard", // or "standard": Vial's standard commands only, no commands or firmware
+  firmware: { label: "Theis194/vial-qmk", url: "https://github.com/Theis194/vial-qmk" },
+  commands: [
+    { name: "Get layer name", kind: "read", bytes: [0xfe, 0x0d, 0x09] },
+    { name: "Set layer name", kind: "write", bytes: [0xfe, 0x0d, 0x0a] },
+  ],
+
+  async probe(ctx) {
+    const request = (...bytes) => {
+      const data = new Uint8Array(32);
+      data.set(bytes);
+      return ctx.device.request(data);
+    };
+    const first = await request(0xfe, 0x0d, 0x09, 0);
+    if (first[0] !== 0) return null; // the firmware doesn't know the command
+    return {
+      name: async (layer) => new TextDecoder().decode((await request(0xfe, 0x0d, 0x09, layer)).slice(1, 17)),
+    };
+  },
+
+  view: {
+    title: "Names",
+    async render(root, ctx, state) {
+      root.textContent = await state.name(0);
+    },
+  },
+};
+```
+
+- Before loading the file, ViaLink names the permission next to a red triangle and asks whether to
+  allow it; so does a new version that starts to ask for it. Without `group` a file is
+  `"compatible"` and has no `ctx.device`.
+- `ctx.device` and `ctx.history.record({ label, undo, redo })` are there in the probe and what it
+  starts (hooks, tasks, the functions of its state), not in the view. `isCurrent` isn't used.
+- The view reaches the probe's state through its third argument: every member is a function that
+  returns a promise (`await state.set(0, "Nav")`, `await state.count()`), also those that are plain
+  values in the probe. Arguments and answers are copied, so they can't hold functions. Call
+  `ctx.changed()` after a change, and the view's `ctx.onChange` hears of it.
+- A probe that sends commands has 20 seconds.
+- A request is a `Uint8Array` of 1 to 32 bytes; `requestMany` takes up to 1024 of them. Anything
+  that is neither standard nor declared is refused before it reaches the keyboard. A file can't
+  declare VIA's reset commands (`0x06`, `0x0a`, `0x0b`, `0x10`).
+- Undo needs the extension: once it is turned off, undoing its writes is passed over with a notice.
+- In the device panel's HID log, a loaded extension's own commands show without their names.
 
 ### What only built-in extensions have
 
-- `ctx.device` and `ctx.history.record`: sending commands to the keyboard. So `group` is always
-  `"compatible"`, and there are no `commands` or `firmware`.
 - Services: `ctx.use` and `provides`.
 - `layerCommands` and `slots`.
 - `vil` and `layoutFile`: their own sections in files. `ctx.state` is saved in `.vialink` files.
 - `upgrade` in `ctx.state`, which also returns a promise in a file (`await` works in both).
 - `stats` on a scheduled task, and `ctx.onStop`: the sandbox is simply closed.
-- `ctx.board.keycodes`, the whole keycode table; `ctx.keycodes` works in both.
+- The whole keycode table. In a file `ctx.board.keycodes` has `resolve(name)` and
+  `serialize(code)`, and `ctx.keycodes.parse` takes expressions.
 - React and ViaLink's components (`ui`): a file's view draws in a page of its own.
+
+App-level extensions (the MCP server) are built in only: they start things on the computer itself.
+
+`builtins.test.ts` runs the core part of every built-in keyboard extension through the sandbox and
+checks that it reads, writes and undoes the same.
 
 ### What the sandbox stops
 
@@ -587,8 +644,9 @@ The sandbox is an `<iframe sandbox="allow-scripts">` with its own opaque origin 
 Content-Security-Policy of `default-src 'none'` (code in `src/app/extensions/loaded/`). ViaLink's
 own page allows no frames from anywhere (`frame-src 'none'`). In the sandbox, an extension can't:
 
-- reach WebHID (or, in the desktop app, the native HID bridge), so it can't send its own commands to
-  the keyboard. ViaLink writes the keys it changes, so they show in the editor and can be undone;
+- reach WebHID (or, in the desktop app, the native HID bridge), so without your
+  permission it can't send its own commands to the keyboard. ViaLink writes the keys it changes, so
+  they show in the editor and can be undone;
 - read ViaLink's page, its storage or saved layouts, or another extension's state;
 - fetch, load images or fonts, or open windows or forms, except fetching from the sites in its
   `network` from its view;
@@ -603,7 +661,8 @@ It can change keys, which you can undo, and draw anything in its own view.
 What it can still do: a file written to leak can hide a little data in the name of a site it asks
 the browser to get ready to connect to (`<link rel="preconnect">`). WebKitGTK, the desktop app's
 browser on Linux, does make that connection. So don't count on the sandbox to keep the layout and
-keymap from a hostile file; it can't read macros, and the keyboard itself stays out of its reach.
+keymap from a hostile file. Without the permission to send commands it can't read macros, and the
+keyboard itself stays out of its reach; with it, it can read and change everything Vial can.
 Load files from people you trust all the same: an extension could still rearrange a keymap in ways
 you notice only later.
 

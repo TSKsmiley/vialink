@@ -49,6 +49,16 @@ export interface KeycodeLabel {
 
 export const RESET_KEYCODE = "QK_BOOT";
 
+/** What {@link KeycodeTable.resolve} and {@link KeycodeTable.serialize} go by, as plain data. */
+export interface KeycodeNamesData {
+  /** QMK names to keycodes. */
+  codes: Record<string, number>;
+  /** Keycodes to QMK ids. */
+  ids: Record<number, string>;
+  /** The high bytes of keycodes that hold another one, like LSFT(kc). */
+  masked: number[];
+}
+
 export class KeycodeTable {
   readonly protocolTable: VersionTable;
   readonly config: Readonly<KeycodeTableConfig>;
@@ -182,6 +192,15 @@ export class KeycodeTable {
       names.set(m, this.resolve(m));
     }
     this.scope = { names, functions: keycodeFunctions((n) => this.resolve(n)) };
+  }
+
+  /** The names as plain data, for a loaded extension's sandbox (app/extensions/loaded/). */
+  namesData(): KeycodeNamesData {
+    return {
+      codes: { ...this.protocolTable.kc },
+      ids: Object.fromEntries([...this.byValue].map(([value, kc]) => [value, kc.qmk_id])),
+      masked: [...this.maskedValues],
+    };
   }
 
   /** Keycode.resolve: a QMK constant to this protocol's integer. */

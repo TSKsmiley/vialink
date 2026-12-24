@@ -8,10 +8,10 @@
 // applies ViaLink's own rules (a loaded extension is "compatible": no device
 // access; keymap writes are checked, queued and undoable). ViaLink-only.
 
-import type { HostContext, OverlayHandle } from "../../../core/extensions/types.ts";
+import type { DeviceContext, HostContext, OverlayHandle } from "../../../core/extensions/types.ts";
 import type { TaskHandle } from "../../../core/scheduler.ts";
 import type { StateHandle } from "../../../core/extensions/state.ts";
-import type { HostMessage, Job, Marks, RuntimeMessage, Snapshot } from "./runtime.ts";
+import type { HostMessage, Job, Marks, RuntimeMessage, Snapshot, StartData } from "./runtime.ts";
 
 /** Largest value one state may hold, as JSON. */
 export const MAX_STATE_BYTES = 256 * 1024;
@@ -20,6 +20,20 @@ const MAX_MESSAGE = 500;
 const MAX_TASKS = 32;
 const MAX_OVERLAYS = 4;
 const MAX_MARK_TEXT = 200;
+/** Bytes in one request (a HID report). */
+const MAX_REQUEST = 32;
+const MAX_REQUESTS = 1024;
+const MAX_RETRIES = 20;
+
+/** What a session may do beyond the calls every sandbox has. */
+export interface SessionAccess {
+  /** Send commands and record writes: the core part of an extension with the permission. */
+  device?: boolean;
+  /** Reaches the core part's state, for the extension's view. */
+  callState?(name: string, args: unknown[]): Promise<unknown>;
+  /** Counts the core part's changes ({@link Snapshot.revision}). */
+  revision?(): number;
+}
 /** An undo group the extension opened closes on its own after this long. */
 export const GROUP_TIMEOUT_MS = 30_000;
 
@@ -72,6 +86,26 @@ function cleanMarks(marks: unknown, ctx: HostContext): Marks {
   return out;
 }
 
+function request(value: unknown): Uint8Array {
+  // By its tag: an array from another page isn't an instance of this page's Uint8Array.
+  const bytes =
+    Object.prototype.toString.call(value) === "[object Uint8Array]"
+      ? new Uint8Array(value as Uint8Array)
+      : null;
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_REQUEST) {
+    throw new CallError(`A request must be a Uint8Array of 1 to ${MAX_REQUEST} bytes.`);
+  }
+  return bytes;
+}
+
+function requestOptions(value: unknown) {
+  const { retries, priority } = (value ?? {}) as { retries?: unknown; priority?: unknown };
+  return {
+    ...(retries !== undefined && { retries: whole(retries, 1, MAX_RETRIES, "retries") }),
+    ...(priority === "low" && { priority: "low" as const }),
+  };
+}
+
 /** A JSON copy of `value`, or an error when it isn't JSON or is too big. */
 export function jsonCopy(value: unknown, what: string): unknown {
   let json: string | undefined;
@@ -92,22 +126,17 @@ export function snapshotOf(
   ctx: HostContext,
   states: ReadonlyMap<string, StateHandle<unknown>>,
   theme: Snapshot["theme"],
+  revision = 0,
 ): Snapshot {
   const b = ctx.board;
-  const names: Record<number, string> = {};
-  const name = (code: number | undefined) => {
-    if (code === undefined) return null;
-    if (!(code in names)) names[code] = b.codeName(code);
-    return code;
-  };
   const keymap = Array.from({ length: b.layers }, (_, layer) =>
     Array.from({ length: b.rows }, (_, row) =>
-      Array.from({ length: b.cols }, (_, col) => name(ctx.keymap.get(layer, row, col))),
+      Array.from({ length: b.cols }, (_, col) => ctx.keymap.get(layer, row, col) ?? null),
     ),
   );
   const encoders = Array.from({ length: b.layers }, (_, layer) =>
     Array.from({ length: b.encoderCount }, (_, index) =>
-      ([0, 1] as const).map((direction) => name(ctx.keymap.getEncoder(layer, index, direction))),
+      ([0, 1] as const).map((direction) => ctx.keymap.getEncoder(layer, index, direction) ?? null),
     ),
   );
   return {
@@ -129,9 +158,9 @@ export function snapshotOf(
     },
     keymap,
     encoders,
-    names,
     states: Object.fromEntries([...states].map(([n, handle]) => [n, handle.get()])),
     theme,
+    revision,
   };
 }
 
@@ -148,7 +177,8 @@ export class SandboxSession {
   private readonly jobs = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private nextJob = 1;
   private nextGroup = 1;
-  private asking = false;
+  /** Questions and unlocks the user is at; handlers' time doesn't count meanwhile. */
+  private waiting = 0;
   private sent = "";
   private disposed = false;
 
@@ -159,13 +189,21 @@ export class SandboxSession {
     private readonly port: MessagePort,
     private readonly theme: () => Snapshot["theme"],
     private readonly events: SessionEvents = {},
+    private readonly access: SessionAccess = {},
   ) {
     port.onmessage = (e: MessageEvent<unknown>) => void this.receive(e.data);
   }
 
   /** What the sandbox starts with: the current snapshot (null without a keyboard). */
   snapshot(): Snapshot | null {
-    return this.ctx ? snapshotOf(this.ctx, this.states, this.theme()) : null;
+    return this.ctx ? snapshotOf(this.ctx, this.states, this.theme(), this.access.revision?.()) : null;
+  }
+
+  /** What a sandbox starts with besides the file: the snapshot and the keycodes' names. */
+  start(): Pick<StartData, "snapshot" | "keycodes"> {
+    const snapshot = this.snapshot();
+    this.markSent(snapshot);
+    return { snapshot, keycodes: this.ctx?.board.keycodes.namesData() ?? null };
   }
 
   /** Sends the sandbox the board, keymap and state when they changed since the last time. */
@@ -191,7 +229,7 @@ export class SandboxSession {
 
   /** True while a question of the extension's is open. */
   get isAsking(): boolean {
-    return this.asking;
+    return this.waiting > 0;
   }
 
   /** Remembers `snapshot` as sent (it went with the start message). */
@@ -269,6 +307,36 @@ export class SandboxSession {
     return this.ctx;
   }
 
+  /** The device access of an extension the user gave the permission. */
+  private device() {
+    const ctx = this.context() as Partial<DeviceContext>;
+    if (!this.access.device || !ctx.device) {
+      throw new CallError('Only the core part of a "standard" or "nonstandard" extension has ctx.device.');
+    }
+    return ctx.device;
+  }
+
+  private async userAnswers<T>(ask: () => Promise<T>): Promise<T> {
+    this.waiting++;
+    try {
+      return await ask();
+    } finally {
+      this.waiting--;
+    }
+  }
+
+  /**
+   * Undoes or redoes write `n`. How to is in the sandbox: once that is gone the
+   * step is passed over with a notice, so older steps can still be undone.
+   */
+  private async replay(what: "undo" | "redo", n: number, label: string): Promise<void> {
+    if (this.disposed) {
+      this.ctx?.notify.error(`Couldn't ${what} “${label}”: the extension that made the change has stopped.`);
+      return;
+    }
+    await this.run({ what, n });
+  }
+
   private async answer(method: string, args: unknown[]): Promise<unknown> {
     switch (method) {
       case "keymap.set": {
@@ -340,13 +408,39 @@ export class SandboxSession {
       case "confirm": {
         const ctx = this.context();
         const message = text(args[0], MAX_MESSAGE, "The question");
-        if (this.asking) throw new CallError("Another question is still open.");
-        this.asking = true;
-        try {
-          return await ctx.ui.confirm(`${this.name}: ${message}`);
-        } finally {
-          this.asking = false;
+        if (this.waiting > 0) throw new CallError("Another question is still open.");
+        return this.userAnswers(() => ctx.ui.confirm(`${this.name}: ${message}`));
+      }
+      case "device.request":
+        return this.device().request(request(args[0]), requestOptions(args[1]));
+      case "device.requestMany": {
+        const list = args[0];
+        if (!Array.isArray(list) || list.length > MAX_REQUESTS) {
+          throw new CallError(`requestMany takes a list of at most ${MAX_REQUESTS} requests.`);
         }
+        return this.device().requestMany(list.map(request), requestOptions(args[1]));
+      }
+      case "device.ensureUnlocked": {
+        const device = this.device();
+        const reason = text(args[0], 100, "The reason");
+        await this.userAnswers(() => device.ensureUnlocked(`${this.name}: ${reason}`));
+        return null;
+      }
+      case "history.record": {
+        this.device();
+        const n = whole(args[0], 1, Number.MAX_SAFE_INTEGER, "The write");
+        const label = `${this.name}: ${text(args[1], 200, "The write's label")}`;
+        this.context().history.record({
+          label,
+          undo: () => this.replay("undo", n, label),
+          redo: () => this.replay("redo", n, label),
+        });
+        return null;
+      }
+      case "state.call": {
+        if (!this.access.callState) throw new CallError("Only a view asks for the state.");
+        if (!Array.isArray(args[1])) throw new CallError("Malformed call.");
+        return this.access.callState(text(args[0], 64, "The state's member"), args[1]);
       }
       case "changed":
         this.context().changed();
