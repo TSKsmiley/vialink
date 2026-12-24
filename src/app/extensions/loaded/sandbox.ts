@@ -12,7 +12,7 @@
 // - a Content-Security-Policy with default-src 'none': no network (fetch,
 //   images, fonts, frames), only its own inline and blob: scripts. A view whose
 //   file lists sites in `network` may connect to those (connect-src), after the
-//   user was warned; its probe and manifest runs never may;
+//   user was warned; its core and manifest runs never may;
 // - ViaLink's own page allows no frame from anywhere (frame-src 'none' in
 //   index.html), so the extension can't navigate its frame to another site;
 // - one MessageChannel to ViaLink, started only by the frame's first page,
@@ -25,9 +25,9 @@
 // See docs/extensions.md, "What the sandbox stops".
 // ViaLink-only.
 
-import { SandboxSession, type SessionEvents } from "./host.ts";
+import { SandboxSession, type SessionAccess, type SessionEvents } from "./host.ts";
 import type { HostContext } from "../../../core/extensions/types.ts";
-import { sandboxRuntime, type SandboxMode, type Snapshot } from "./runtime.ts";
+import { sandboxRuntime, type Job, type SandboxMode, type Snapshot } from "./runtime.ts";
 
 /** The sandbox page's policy; `network` are the sites it may connect to (checked by manifestProblem). */
 export function sandboxPolicy(network: readonly string[] = []): string {
@@ -154,17 +154,23 @@ export interface SandboxOptions {
   name: string;
   /** Where the frame goes. */
   container: HTMLElement;
-  /** Kept out of sight (manifest and probe runs). */
+  /** Kept out of sight (manifest and core runs). */
   hidden?: boolean;
   /** Sites it may connect to: only a view's, only after the user agreed. */
   network?: readonly string[];
   events?: SessionEvents;
+  /** What it may do beyond the calls every sandbox has. */
+  access?: SessionAccess;
 }
 
 export interface Sandbox {
   readonly frame: HTMLIFrameElement;
   /** Sends the latest board, keymap and state (when changed). */
   sync(): void;
+  /** Asks the extension to do something (SandboxSession.run). */
+  run(job: Job): Promise<unknown>;
+  /** True while a question of the extension's is open. */
+  readonly asking: boolean;
   /** Ends the session and removes the frame. */
   dispose(): void;
 }
@@ -201,11 +207,9 @@ export function openSandbox(options: SandboxOptions): Sandbox {
     const data = e.data as { vialink?: unknown } | null;
     if (!data || data.vialink !== "ready") return;
     const channel = new MessageChannel();
-    session = new SandboxSession(ctx, name, channel.port1, theme, events);
-    const snapshot = session.snapshot();
-    session.markSent(snapshot);
+    session = new SandboxSession(ctx, name, channel.port1, theme, events, options.access);
     frame.contentWindow!.postMessage(
-      { vialink: "start", start: { mode: options.mode, source: options.source, snapshot } },
+      { vialink: "start", start: { mode: options.mode, source: options.source, ...session.start() } },
       "*",
       [channel.port2],
     );
@@ -236,24 +240,25 @@ export function openSandbox(options: SandboxOptions): Sandbox {
       frame.style.colorScheme = theme().dark ? "dark" : "light";
       session?.sync();
     },
+    run: (job) => session?.run(job) ?? Promise.reject(new Error("It has stopped.")),
+    get asking() {
+      return session?.isAsking ?? false;
+    },
     dispose,
   };
 }
 
-/** How long a manifest read or probe may take. */
+/** Opens a sandbox: openSandbox, or a stand-in in tests (which have no real frames). */
+export type SandboxOpener = (options: SandboxOptions) => Sandbox;
+
+/** How long a manifest read, a probe or a hook handler may take. */
 export const RUN_TIMEOUT_MS = 5000;
 
 /**
- * Runs an extension file in a hidden sandbox for its manifest or its probe,
- * and resolves with what it answered; rejects with its error, or when it takes
- * longer than {@link RUN_TIMEOUT_MS}.
+ * Reads an extension file's manifest in a hidden sandbox; rejects with its
+ * error, or when it takes longer than {@link RUN_TIMEOUT_MS}.
  */
-export function runHidden(
-  mode: "manifest" | "probe",
-  source: string,
-  ctx: HostContext | null,
-  name: string,
-): Promise<unknown> {
+export function readManifest(source: string, name: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       sandbox.dispose();
@@ -266,9 +271,9 @@ export function runHidden(
       settle();
     };
     const sandbox = openSandbox({
-      mode,
+      mode: "manifest",
       source,
-      ctx,
+      ctx: null,
       name,
       container: document.body,
       hidden: true,
@@ -279,6 +284,3 @@ export function runHidden(
     });
   });
 }
-
-/** Something that runs extension files hidden: runHidden, or a stand-in in tests. */
-export type HiddenRunner = typeof runHidden;

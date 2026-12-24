@@ -49,9 +49,9 @@ See [NOTICE.md](NOTICE.md) for what comes from where.
   the keyboard while you drag and undoable; Save stores them on the keyboard.
 - Save and load `.vil` files compatible with desktop Vial, or keep layouts in the browser.
 - **Your own extensions:** load one from a `.js` file (Extensions → Load extension…). It runs
-  sealed off in a sandbox: it can read the keymap and change keys, which you can undo, but it can't
-  send its own commands to the keyboard. It uses the internet only if its file lists the sites, and
-  ViaLink warns before loading it. Example:
+  sealed off in a sandbox: it can read the keymap, change keys (which you can undo), mark them and
+  join in when you clear, swap or paste layers. Sending its own commands to the keyboard or using the internet needs a permission: the file asks
+  for it, and ViaLink warns and asks you before loading it. Example:
   [key-notes.js](public/examples/key-notes.js); guide:
   [Loading an extension from a file](docs/extensions.md#loading-an-extension-from-a-file).
 - A device panel with a readable HID log (filters, export as a replayable trace) and a matrix tester.

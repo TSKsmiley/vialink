@@ -14,9 +14,9 @@ import { SimulatedKeyboard } from "../../../core/sim/simulatedKeyboard.ts";
 import { RequestQueue } from "../../../core/transport/queue.ts";
 import { ExtensionsDialog } from "../../components/ExtensionsDialog.tsx";
 import { activePanels, enabledExtensions } from "../registry.tsx";
-import { loadedExtensions, loadedProblem, setHiddenRunnerForTests } from "./loaded.tsx";
+import { loadedExtensions, loadedProblem, setSandboxOpenerForTests } from "./loaded.tsx";
 import type { ManifestInfo } from "./runtime.ts";
-import { openSandbox, sandboxDocument, sandboxPolicy } from "./sandbox.ts";
+import { openSandbox, sandboxDocument, sandboxPolicy, type SandboxOpener } from "./sandbox.ts";
 import { keepRecord, loadedRecords, resetRecordsForTests, type LoadedRecord } from "./store.ts";
 
 const INFO: ManifestInfo = {
@@ -27,6 +27,14 @@ const INFO: ManifestInfo = {
   view: "Key notes",
   probe: true,
   network: [],
+  requires: [],
+  optional: [],
+  conflicts: [],
+  hooks: [],
+  marks: false,
+  group: "compatible",
+  commands: [],
+  firmware: null,
 };
 const record = (more: Partial<LoadedRecord> = {}): LoadedRecord => ({
   ...INFO,
@@ -38,15 +46,30 @@ const record = (more: Partial<LoadedRecord> = {}): LoadedRecord => ({
 
 let probeAnswer: () => Promise<unknown> = async () => true;
 
+/** A sandbox that answers its probe with probeAnswer. */
+const openStandIn: SandboxOpener = ({ events }) => {
+  probeAnswer().then(
+    (value) => events?.onResult?.(value),
+    (err: Error) => events?.onError?.(err.message),
+  );
+  return {
+    frame: document.createElement("iframe"),
+    sync: () => undefined,
+    run: async () => null,
+    asking: false,
+    dispose: () => undefined,
+  };
+};
+
 beforeEach(() => {
   localStorage.clear();
   resetRecordsForTests();
   probeAnswer = async () => true;
-  setHiddenRunnerForTests(async () => probeAnswer());
+  setSandboxOpenerForTests(openStandIn);
 });
 afterEach(() => {
   cleanup();
-  setHiddenRunnerForTests(null);
+  setSandboxOpenerForTests(null);
 });
 
 async function board(extensions = enabledExtensions(new Set())) {
@@ -165,11 +188,11 @@ describe("Extensions dialog: loading from a file", () => {
     choose();
     const offer = await screen.findByRole("alertdialog", { name: "Load an extension" });
     const warning = within(offer).getByRole("note");
-    expect(warning.textContent).toContain("It uses the internet.");
+    expect(warning.textContent).toContain("Use the internet.");
     expect(warning.textContent).toContain("connects to api.example.com and example.org");
     expect(warning.textContent).toContain("layout and keymap");
     expect(offer.textContent).not.toContain("isn’t allowed on the internet");
-    fireEvent.click(within(offer).getByRole("button", { name: "Load" }));
+    fireEvent.click(within(offer).getByRole("button", { name: "Allow and load" }));
     await waitFor(() => expect(loadedRecords()[0]?.network).toEqual(weather.network));
     const item = screen.getByText("Key notes").closest("li")!;
     expect(item.textContent).toContain("connects to api.example.com and example.org.");
@@ -194,6 +217,62 @@ describe("Extensions dialog: loading from a file", () => {
     offer = await screen.findByRole("alertdialog", { name: "Load an extension" });
     expect(within(offer).queryByRole("note")).toBeNull();
     expect(offer.textContent).toContain("It isn’t allowed on the internet.");
+  });
+
+  it("asks for the permission to send commands, with Cancel in focus, and keeps it out until allowed", async () => {
+    keepRecord(record());
+    const kb = await board();
+    const names: ManifestInfo = {
+      ...INFO,
+      version: "2.0.0",
+      group: "nonstandard",
+      firmware: { label: "Fork", url: "https://example.com" },
+      commands: [{ name: "Get layer name", kind: "read", bytes: [0xfe, 0x0d, 0x09] }],
+    };
+    render(<Harness keyboard={kb} inspect={async () => names} />);
+    choose();
+    const offer = await screen.findByRole("alertdialog", { name: "Load an extension" });
+    const ask = within(offer).getByRole("note", { name: "Permissions" });
+    expect(ask.querySelector("svg")).toBeTruthy();
+    expect(ask.textContent).toContain("Key notes needs this permission");
+    expect(ask.textContent).toContain("Send commands to the keyboard.");
+    expect(ask.textContent).toContain("passwords");
+    expect(ask.textContent).toContain("commands of its own: Get layer name.");
+    expect(ask.textContent).toContain("New in this version.");
+    expect(ask.textContent).toContain("Do you want to allow it?");
+    expect(offer.textContent).not.toContain("You can undo every change");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    fireEvent.click(within(offer).getByRole("button", { name: "Cancel" }));
+    expect(loadedRecords()[0].group).toBe("compatible");
+
+    choose();
+    const again = await screen.findByRole("alertdialog", { name: "Load an extension" });
+    fireEvent.click(within(again).getByRole("button", { name: "Allow and replace" }));
+    await waitFor(() => expect(loadedExtensions()[0].group).toBe("nonstandard"));
+    const item = screen.getByText("Key notes").closest("li")!;
+    expect(item.textContent).toContain("can send commands to the keyboard");
+  });
+
+  it("asks before turning off an extension the file conflicts with", async () => {
+    const kb = await board();
+    const id = kb.activeExtensions[0].extension.id;
+    const joins = {
+      ...INFO,
+      conflicts: [id],
+      hooks: [{ hook: "layer.clear", phase: "after" as const }],
+      marks: true,
+    };
+    render(<Harness keyboard={kb} inspect={async () => joins} />);
+    choose();
+    const offer = await screen.findByRole("alertdialog", { name: "Load an extension" });
+    expect(offer.textContent).toContain("It joins in when you clear, swap, copy or paste layers");
+    expect(offer.textContent).toContain("It can mark keys and layers in the editor.");
+    fireEvent.click(within(offer).getByRole("button", { name: "Load" }));
+    const question = await screen.findByRole("alertdialog", { name: "Turn extensions on or off" });
+    expect(kb.extensionStatus(id).kind).toBe("active");
+    fireEvent.click(within(question).getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(kb.extensionStatus("me.key-notes").kind).toBe("active"));
+    expect(kb.extensionStatus(id).kind).toBe("off");
   });
 
   it("says why a file can't be loaded", async () => {

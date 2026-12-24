@@ -4,14 +4,39 @@
 // Guide: https://vialink.dev/docs/extensions.html#loading-an-extension-from-a-file
 //
 // It adds a "Key notes" view: every key of a layer with what it does and a
-// note you write. The notes are saved in .vialink layout files. "Make empty
-// keys transparent" shows a keymap change: one undo step, after asking.
+// note you write. The notes are saved in .vialink layout files. Keys with a note
+// get a dot on the keymap, and clearing a layer removes its notes in the same
+// undo step. "Make empty keys transparent" shows a keymap change: one undo
+// step, after asking.
 
 export default {
   id: "example.key-notes",
   name: "Key notes",
-  version: "1.0.0",
+  version: "1.1.0",
   description: "Write a note on any key. The notes are saved in .vialink layout files.",
+
+  // What probe returns is the `state` that decorations and hooks get.
+  async probe(ctx) {
+    return { notes: await ctx.state("notes", { default: {} }) };
+  },
+
+  decorations: {
+    keycap({ layer, row, col }, state) {
+      const note = state.notes.get()[`${layer},${row},${col}`];
+      return note ? { dot: true, title: note } : null;
+    },
+  },
+
+  hooks: [
+    {
+      hook: "layer.clear",
+      phase: "after",
+      async run(event, ctx, state) {
+        const kept = Object.entries(state.notes.get()).filter(([key]) => !key.startsWith(`${event.layer},`));
+        await state.notes.set(Object.fromEntries(kept));
+      },
+    },
+  ],
 
   view: {
     title: "Key notes",

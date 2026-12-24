@@ -192,6 +192,9 @@ two get a `DeviceContext`, which adds `device`.
 | `use(service)`         | Another extension's service, or `null` when nothing running provides it.                                                                                                                                      |
 | `notify`               | `info(message)` and `error(message)`, shown as ViaLink's own notices. Say what happened in full.                                                                                                              |
 | `ui`                   | `confirm(message)` resolves true for yes; `overlay({ anchor, title, body })` points at a named element (`"keymap.layerRail"`, `"keymap.board"`, `"keymap.keyInspector"`, `"sidebar.<view id>"`) until closed. |
+| `keycodes`             | `parse(name)` and `name(code)`, as promises; works the same in a file. `board.keycodes` is the whole table, for built-in extensions only.                                                                     |
+| `onChange(fn)`         | Calls `fn` after the board, the keymap or extension state changed, until the extension stops. For core parts; views re-render by themselves.                                                                  |
+| `onStop(fn)`           | Calls `fn` once when the extension stops or the keyboard disconnects. Tasks and overlays end by themselves.                                                                                                   |
 | `changed()`            | Tells the UI that extension state changed (for state you keep yourself rather than in `ctx.state`).                                                                                                           |
 
 ### State
@@ -441,9 +444,12 @@ you connect until you remove it. Loading the same id again replaces it, after as
 the example, [key-notes.js](https://vialink.dev/examples/key-notes.js) (source in
 `public/examples/`): a view with a note on every key, saved in `.vialink` files.
 
-A loaded extension runs in a sandbox, not in ViaLink's page. Anything in the page could send any
-command to the keyboard over WebHID, so a loaded extension gets no `ctx.device`. It can't use
-hooks, services or slots either. What it gets is below. This API is new and may still grow and change.
+A loaded extension uses the same API as the built-in ones, but runs in a sandbox, not in ViaLink's
+page: anything in the page could send any command to the keyboard over WebHID. The parts the
+sandbox has so far work the same in both, and tests run the same extensions both ways to
+keep it so. What a loaded extension doesn't get yet is under
+[What only built-in extensions have](#what-only-built-in-extensions-have). This API is new and may
+still grow and change.
 
 ### The file
 
@@ -457,10 +463,25 @@ export default {
   description: "Write a note on any key.",
 
   // Optional. Runs when a keyboard connects; false or null keeps the extension off on it.
-  // Without a probe it runs on every keyboard.
-  probe(ctx) {
-    return ctx.board.layers > 1;
+  // Without a probe it runs on every keyboard. What it returns is the `state` below.
+  async probe(ctx) {
+    return { notes: await ctx.state("notes", { default: {} }) };
   },
+
+  // Optional. Marks on keycaps, and layerCard(layer, state) for layer cards.
+  decorations: {
+    keycap: ({ layer, row, col }, state) =>
+      state.notes.get()[`${layer},${row},${col}`] ? { dot: true, title: "Has a note" } : null,
+  },
+
+  // Optional. Hook handlers: `on(layerClear.after, …)` written out, as a file has no imports.
+  hooks: [{ hook: "layer.clear", phase: "after", run: (event, ctx, state) => state.notes.set({}) }],
+
+  // Optional. Permission to send commands: see "Sending commands to the keyboard".
+  // group: "standard",
+
+  // Optional. Other extensions by id, built in or loaded.
+  // requires: ["layer-sharing"], optional: [], conflicts: [],
 
   // Optional. Sites the view may connect to (fetch, XMLHttpRequest, WebSocket, EventSource).
   // ViaLink warns before loading a file that lists any. Leave it out to stay offline.
@@ -481,8 +502,15 @@ export default {
 - `render` gets an empty element in the view's own page. The page has plain styles for text,
   buttons, inputs and tables that follow ViaLink's light and dark mode, and the view grows with
   its content. The page lives while the view is open.
-- The probe runs in a page of its own and must answer within 5 seconds. Probe and view share
-  data only through `ctx.state`.
+- The probe, decorations, hooks and scheduled tasks run in a hidden page of their own, which stays
+  as long as the extension runs. The probe must answer within 5 seconds. That page and the view
+  share data only through `ctx.state`.
+- `requires`, `optional` and `conflicts` work as in
+  [Manifest](#manifest-dependencies-services-conflicts).
+- `decorations` get the same arguments as a built-in extension's (`keycap({ layer, row, col, code },
+state)`, `layerCard(layer, state)`). ViaLink asks again after every change on the keyboard or in
+  `ctx.state`; call `ctx.changed()` when they depend on something else. Titles and texts are cut at
+  200 characters.
 - The file can't `import` anything: bundle dependencies into it, for example with
   `esbuild --bundle --format=esm`. It may be at most 512 KB.
 - Errors are shown in the view, under its content.
@@ -502,26 +530,113 @@ only if it isn't 443, and nothing after it (`https://api.example.com`, not
 - The view still can't load images, fonts or pages from those sites: fetch what you need and show
   it from a `blob:` or `data:` URL.
 
+#### Hooks in a file
+
+Handlers work as in [Hooks](#hooks), with the hook point's id and phase written out:
+
+| `hook`                     | `event`                               | Plan (`filter`)             | Also list in `requires` or `optional` |
+| -------------------------- | ------------------------------------- | --------------------------- | ------------------------------------- |
+| `layer.clear`              | `{ layer }`                           | the layer's writes          |                                       |
+| `layer.swap`               | `{ a, b }`                            | `{ toA, toB }`, writes each |                                       |
+| `layer-sharing.paste`      | `{ source, target, mode, name, ext }` | the target's writes         | `layer-sharing`                       |
+| `layer-sharing.share-text` | `{ layer, put(value) }`               | none; only an `after` phase | `layer-sharing`                       |
+
+- `run(event, ctx, state)` for `before` and `after`, `run(plan, event, ctx, state)` for `filter`.
+- A write is `{ kind: "key", row, col, from, to }` or `{ kind: "encoder", index, direction, from, to }`,
+  with keycodes as numbers. A filter that gives back anything else stops the operation.
+- `await` every write in an `after` handler: one that finishes later isn't part of the undo step.
+- A handler must finish within 5 seconds (time spent in `ctx.ui.confirm` doesn't count). After that
+  the operation fails and the extension is stopped until it is turned off and on.
+
 ### The context of a loaded extension
 
 The calls cross from the sandbox to ViaLink as messages. Reads answer at once from a copy ViaLink
 keeps up to date; writes return promises. ViaLink checks every call (whole numbers in range, a
 key that exists, plain data) and refuses the rest with an error that says why.
 
-| Member                                                 | What it does                                                                                                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ctx.board`                                            | `viaProtocol`, `vialProtocol`, `uid` (a string), `rows`, `cols`, `layers`, `encoderCount`, `keys`, `encoders`, `layoutOptions`, `macroCount`, and `codeName(code)`, a keycode's QMK name. |
-| `ctx.keymap.get(layer, row, col)`                      | The keycode on a key, or `undefined` where the board has no key. `getEncoder(layer, index, direction)` for encoders.                                                                      |
-| `await ctx.keymap.set(layer, row, col, code)`          | Writes a key, checked and undoable, like the editor's own writes. `setEncoder(layer, index, direction, code)` for encoders.                                                               |
-| `await ctx.keycodes.parse(name)`                       | The keycode for a QMK name or expression (`"KC_A"`, `"LT(1, KC_SPC)"`). `name(code)` is the reverse, for any keycode.                                                                     |
-| `await ctx.state(name, { default, persist, version })` | A state handle: `get()`, and `await set(value)`. Values are plain data (JSON), up to 256 KB each, up to 32 states. `persist` works as in [State](#state).                                 |
-| `await ctx.history.group(label, async () => …)`        | Makes the writes inside one undo step, named with the extension's name in front ("Key notes: Fill layer 2").                                                                              |
-| `ctx.notify.info(text)`, `ctx.notify.error(text)`      | A notice or an error, shown with the extension's name in front.                                                                                                                           |
-| `await ctx.ui.confirm(question)`                       | Asks the user, with the extension's name in front; resolves true for yes.                                                                                                                 |
-| `ctx.onChange(fn)`                                     | Calls `fn` after the board, the keymap or the extension's state changed (an undo too). Returns a function that stops it.                                                                  |
+| Member                                                 | What it does                                                                                                                                                                                                                             |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.board`                                            | `viaProtocol`, `vialProtocol`, `uid` (a string), `rows`, `cols`, `layers`, `encoderCount`, `keys`, `encoders`, `layoutLabels`, `layoutOptions`, `macroCount`, `macroMemory`, `capabilities`, and `codeName(code)`, a keycode's QMK name. |
+| `ctx.keymap.get(layer, row, col)`                      | The keycode on a key, or `undefined` where the board has no key. `getEncoder(layer, index, direction)` for encoders.                                                                                                                     |
+| `await ctx.keymap.set(layer, row, col, code)`          | Writes a key, checked and undoable, like the editor's own writes. `setEncoder(layer, index, direction, code)` for encoders.                                                                                                              |
+| `await ctx.keycodes.parse(name)`                       | The keycode for a QMK name or expression (`"KC_A"`, `"LT(1, KC_SPC)"`). `name(code)` is the reverse, for any keycode.                                                                                                                    |
+| `await ctx.state(name, { default, persist, version })` | A state handle: `get()`, and `await set(value)`. Values are plain data (JSON), up to 256 KB each, up to 32 states. `persist` works as in [State](#state).                                                                                |
+| `await ctx.history.group(label, async () => …)`        | Makes the writes inside one undo step, named with the extension's name in front ("Key notes: Fill layer 2").                                                                                                                             |
+| `ctx.notify.info(text)`, `ctx.notify.error(text)`      | A notice or an error, shown with the extension's name in front.                                                                                                                                                                          |
+| `await ctx.ui.confirm(question)`                       | Asks the user, with the extension's name in front; resolves true for yes.                                                                                                                                                                |
+| `ctx.ui.overlay({ anchor, title, body })`              | Points at a named element until `close()` is called on what it returns; at most 4 at a time.                                                                                                                                             |
+| `ctx.schedule.every(ms, fn, { name, kind })`           | A repeating task; `once(ms, fn, …)` and `idle(fn, …)` too. See [Background work](#background-work). Returns `{ stop() }`; at most 32 at a time. One started in the view ends when the view closes.                                       |
+| `ctx.changed()`                                        | Has ViaLink ask for the marks again, when they depend on something other than the keyboard or `ctx.state`.                                                                                                                               |
+| `ctx.onChange(fn)`                                     | Calls `fn` after the board, the keymap or the extension's state changed (an undo too). Returns a function that stops it.                                                                                                                 |
 
-`codeName` knows the keycodes on the keymap; for others it gives hex, and `ctx.keycodes.name`
-gives the name.
+### Sending commands to the keyboard
+
+A file that sets `group` may send commands, exactly as a built-in extension of that group (see
+[Groups](#groups-what-an-extension-may-send)):
+
+```js
+export default {
+  // …
+  group: "nonstandard", // or "standard": Vial's standard commands only, no commands or firmware
+  firmware: { label: "Theis194/vial-qmk", url: "https://github.com/Theis194/vial-qmk" },
+  commands: [
+    { name: "Get layer name", kind: "read", bytes: [0xfe, 0x0d, 0x09] },
+    { name: "Set layer name", kind: "write", bytes: [0xfe, 0x0d, 0x0a] },
+  ],
+
+  async probe(ctx) {
+    const request = (...bytes) => {
+      const data = new Uint8Array(32);
+      data.set(bytes);
+      return ctx.device.request(data);
+    };
+    const first = await request(0xfe, 0x0d, 0x09, 0);
+    if (first[0] !== 0) return null; // the firmware doesn't know the command
+    return {
+      name: async (layer) => new TextDecoder().decode((await request(0xfe, 0x0d, 0x09, layer)).slice(1, 17)),
+    };
+  },
+
+  view: {
+    title: "Names",
+    async render(root, ctx, state) {
+      root.textContent = await state.name(0);
+    },
+  },
+};
+```
+
+- Before loading the file, ViaLink names the permission next to a red triangle and asks whether to
+  allow it; so does a new version that starts to ask for it. Without `group` a file is
+  `"compatible"` and has no `ctx.device`.
+- `ctx.device` and `ctx.history.record({ label, undo, redo })` are there in the probe and what it
+  starts (hooks, tasks, the functions of its state), not in the view. `isCurrent` isn't used.
+- The view reaches the probe's state through its third argument: every member is a function that
+  returns a promise (`await state.set(0, "Nav")`, `await state.count()`), also those that are plain
+  values in the probe. Arguments and answers are copied, so they can't hold functions. Call
+  `ctx.changed()` after a change, and the view's `ctx.onChange` hears of it.
+- A probe that sends commands has 20 seconds.
+- A request is a `Uint8Array` of 1 to 32 bytes; `requestMany` takes up to 1024 of them. Anything
+  that is neither standard nor declared is refused before it reaches the keyboard. A file can't
+  declare VIA's reset commands (`0x06`, `0x0a`, `0x0b`, `0x10`).
+- Undo needs the extension: once it is turned off, undoing its writes is passed over with a notice.
+- In the device panel's HID log, a loaded extension's own commands show without their names.
+
+### What only built-in extensions have
+
+- Services: `ctx.use` and `provides`.
+- `layerCommands` and `slots`.
+- `vil` and `layoutFile`: their own sections in files. `ctx.state` is saved in `.vialink` files.
+- `upgrade` in `ctx.state`, which also returns a promise in a file (`await` works in both).
+- `stats` on a scheduled task, and `ctx.onStop`: the sandbox is simply closed.
+- The whole keycode table. In a file `ctx.board.keycodes` has `resolve(name)` and
+  `serialize(code)`, and `ctx.keycodes.parse` takes expressions.
+- React and ViaLink's components (`ui`): a file's view draws in a page of its own.
+
+App-level extensions (the MCP server) are built in only: they start things on the computer itself.
+
+`builtins.test.ts` runs the core part of every built-in keyboard extension through the sandbox and
+checks that it reads, writes and undoes the same.
 
 ### What the sandbox stops
 
@@ -529,8 +644,9 @@ The sandbox is an `<iframe sandbox="allow-scripts">` with its own opaque origin 
 Content-Security-Policy of `default-src 'none'` (code in `src/app/extensions/loaded/`). ViaLink's
 own page allows no frames from anywhere (`frame-src 'none'`). In the sandbox, an extension can't:
 
-- reach WebHID (or, in the desktop app, the native HID bridge), so it can't send its own commands to
-  the keyboard. ViaLink writes the keys it changes, so they show in the editor and can be undone;
+- reach WebHID (or, in the desktop app, the native HID bridge), so without your
+  permission it can't send its own commands to the keyboard. ViaLink writes the keys it changes, so
+  they show in the editor and can be undone;
 - read ViaLink's page, its storage or saved layouts, or another extension's state;
 - fetch, load images or fonts, or open windows or forms, except fetching from the sites in its
   `network` from its view;
@@ -545,7 +661,8 @@ It can change keys, which you can undo, and draw anything in its own view.
 What it can still do: a file written to leak can hide a little data in the name of a site it asks
 the browser to get ready to connect to (`<link rel="preconnect">`). WebKitGTK, the desktop app's
 browser on Linux, does make that connection. So don't count on the sandbox to keep the layout and
-keymap from a hostile file; it can't read macros, and the keyboard itself stays out of its reach.
+keymap from a hostile file. Without the permission to send commands it can't read macros, and the
+keyboard itself stays out of its reach; with it, it can read and change everything Vial can.
 Load files from people you trust all the same: an extension could still rearrange a keymap in ways
 you notice only later.
 

@@ -14,8 +14,18 @@ import { SimulatedKeyboard } from "../../../core/sim/simulatedKeyboard.ts";
 import { RequestQueue } from "../../../core/transport/queue.ts";
 import { MAX_STATE_BYTES, SandboxSession } from "./host.ts";
 import { sandboxRuntime, type ManifestInfo, type SandboxMode } from "./runtime.ts";
-import { manifestProblem } from "./store.ts";
+import { dependencyProblem, manifestProblem } from "./store.ts";
 
+const NOTHING_MORE = {
+  requires: [],
+  optional: [],
+  conflicts: [],
+  hooks: [],
+  marks: false,
+  group: "compatible" as const,
+  commands: [],
+  firmware: null,
+};
 const THEME = { dark: false, text: "#000", accent: "#0f766e" };
 const open: (() => void)[] = [];
 afterEach(() => open.splice(0).forEach((close) => close()));
@@ -59,10 +69,8 @@ function run(plugin: unknown, mode: SandboxMode, ctx: HostContext | null, root: 
     onResult: (v) => ((done = true), settle.resolve(v)),
     onError: (m) => (done ? errors.push(m) : ((done = true), settle.reject(new Error(m)))),
   });
-  const snapshot = session.snapshot();
-  session.markSent(snapshot);
   sandboxRuntime({
-    started: Promise.resolve({ port: channel.port2, start: { mode, source: "", snapshot } }),
+    started: Promise.resolve({ port: channel.port2, start: { mode, source: "", ...session.start() } }),
     importModule: async () => ({ default: plugin }),
     root: root as HTMLElement | null,
   });
@@ -127,6 +135,7 @@ describe("loaded extension manifest", () => {
       view: "Notes",
       probe: true,
       network: ["https://api.example.com"],
+      ...NOTHING_MORE,
     });
     expect(((await run(plugin(), "manifest", null).result) as ManifestInfo).network).toEqual([]);
   });
@@ -150,6 +159,7 @@ describe("loaded extension manifest", () => {
       view: null,
       probe: false,
       network: [],
+      ...NOTHING_MORE,
     };
     expect(manifestProblem(info)).toBeNull();
     expect(manifestProblem({ ...info, id: "macros" })).toMatch(/joined by dots/);
@@ -157,8 +167,68 @@ describe("loaded extension manifest", () => {
     // A file can forge what the sandbox answers, types included.
     expect(manifestProblem({ ...info, view: {} as string })).toMatch(/malformed/);
     expect(manifestProblem({ ...info, network: { length: 0 } as string[] })).toMatch(/malformed/);
+    expect(manifestProblem({ ...info, hooks: [null] as never })).toMatch(/malformed/);
     expect(manifestProblem({ ...info, version: "one point oh" })).toMatch(/isn't a version/);
     expect(manifestProblem({ ...info, name: "x".repeat(61) })).toMatch(/longer than 60/);
+  });
+
+  it("checks the hooks and the other extensions it names", () => {
+    const info: ManifestInfo = {
+      id: "me.key-notes",
+      name: "N",
+      version: "1.0.0",
+      description: "",
+      view: null,
+      probe: false,
+      network: [],
+      ...NOTHING_MORE,
+    };
+    const hooks = (hook: string, phase: "before" | "after" = "after") => ({ hooks: [{ hook, phase }] });
+    expect(manifestProblem({ ...info, ...hooks("layer.clear", "before") })).toBeNull();
+    expect(manifestProblem({ ...info, ...hooks("layer.explode") })).toMatch(/isn't a hook it can handle/);
+    expect(manifestProblem({ ...info, ...hooks("toString") })).toMatch(/isn't a hook it can handle/);
+    expect(manifestProblem({ ...info, ...hooks("layer-sharing.paste") })).toMatch(/without listing/);
+    const shares = { ...info, optional: ["layer-sharing"] };
+    expect(manifestProblem({ ...shares, ...hooks("layer-sharing.paste") })).toBeNull();
+    expect(manifestProblem({ ...shares, ...hooks("layer-sharing.share-text", "before") })).toMatch(
+      /only an after phase/,
+    );
+    expect(manifestProblem({ ...info, requires: ["me.key-notes"] })).toMatch(/lists itself/);
+    expect(manifestProblem({ ...info, conflicts: ["<b>"] })).toMatch(/isn't an extension's id/);
+
+    // A circle of requirements would keep every extension from starting.
+    const other = { id: "me.other", requires: ["me.key-notes"] } as unknown as KeyboardExtension<unknown>;
+    expect(dependencyProblem(info, [other])).toBeNull();
+    expect(dependencyProblem({ ...info, requires: ["me.other"] }, [other])).toMatch(/in a circle/);
+  });
+
+  it("checks the commands a nonstandard file declares", () => {
+    const info: ManifestInfo = {
+      id: "me.names",
+      name: "N",
+      version: "1.0.0",
+      description: "",
+      view: null,
+      probe: true,
+      network: [],
+      ...NOTHING_MORE,
+      group: "nonstandard",
+      firmware: { label: "Fork", url: "https://example.com/fork" },
+    };
+    const sends = (...bytes: number[]) =>
+      manifestProblem({ ...info, commands: [{ name: "C", kind: "read", bytes }] });
+    expect(sends(0xfe, 0x0d, 0x09)).toBeNull();
+    expect(sends(0xfe, 0x0d)).toMatch(/3 bytes that identify it/);
+    expect(sends(0xfe)).toMatch(/2 bytes that identify it/);
+    expect(sends()).toMatch(/1 bytes that identify it/);
+    expect(sends(0x0f)).toMatch(/standard Vial command/);
+    for (const reset of [0x06, 0x0a, 0x0b, 0x10]) expect(sends(reset)).toMatch(/would reset the keyboard/);
+    expect(sends(300)).toMatch(/malformed/);
+    expect(manifestProblem(info)).toMatch(/declares its commands/);
+    expect(manifestProblem({ ...info, firmware: { label: "F", url: "javascript:1" } })).toMatch(/https link/);
+    expect(
+      manifestProblem({ ...info, group: "standard", commands: [{ name: "C", kind: "read", bytes: [1] }] }),
+    ).toMatch(/Only a "nonstandard"/);
   });
 
   it("takes only whole https sites in network: no paths, wildcards or plain http", () => {
@@ -170,6 +240,7 @@ describe("loaded extension manifest", () => {
       view: "W",
       probe: false,
       network: ["https://api.example.com", "https://example.org:8443", "https://[::1]:9000"],
+      ...NOTHING_MORE,
     };
     expect(manifestProblem(info)).toBeNull();
     for (const site of [
@@ -198,12 +269,12 @@ describe("loaded extension context", () => {
       plugin({
         probe: (c: HostContext) => c.board.layers === 2 && c.keymap.get(0, 0, 0) === ctx.keymap.get(0, 0, 0),
       }),
-      "probe",
+      "core",
       ctx,
     ).result;
     expect(seen).toBe(true);
-    expect(await run(plugin({ probe: () => false }), "probe", ctx).result).toBe(false);
-    expect(await run(plugin(), "probe", ctx).result).toBe(true);
+    expect(await run(plugin({ probe: () => false }), "core", ctx).result).toBe(false);
+    expect(await run(plugin(), "core", ctx).result).toBe(true);
   });
 
   it("writes keys through the keyboard, as one undo step per group", async () => {
@@ -222,7 +293,7 @@ describe("loaded extension context", () => {
           return true;
         },
       }),
-      "probe",
+      "core",
       ctx,
     ).result;
     expect([kb.getKey(0, 0, 0), kb.getKey(0, 0, 1)]).toEqual([0x04, 0x05]);
@@ -356,6 +427,11 @@ describe("loaded extension context", () => {
     });
     const reply = new Promise<unknown>((resolve) => (channel.port2.onmessage = (e) => resolve(e.data)));
     channel.port2.postMessage({ t: "call", id: 1, m: "device.request", a: [[0x01]] });
-    expect(await reply).toEqual({ t: "reply", id: 1, ok: false, error: 'Unknown call "device.request".' });
+    expect(await reply).toEqual({
+      t: "reply",
+      id: 1,
+      ok: false,
+      error: expect.stringMatching(/^Only the core part/),
+    });
   });
 });

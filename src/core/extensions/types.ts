@@ -58,6 +58,17 @@ export interface KeymapAccess {
   setEncoder(layer: number, index: number, direction: 0 | 1, code: number): Promise<void>;
 }
 
+/**
+ * Keycodes by QMK name. Promises, so the same code runs in ViaLink's page and in
+ * a loaded extension's sandbox; ctx.board.keycodes (built-in only) answers at once.
+ */
+export interface KeycodeNames {
+  /** The keycode a QMK name or expression stands for ("KC_A", "LT(1, KC_SPC)"). */
+  parse(name: string): Promise<number>;
+  /** A keycode's QMK name, or hex when it has none. */
+  name(code: number): Promise<string>;
+}
+
 export interface HistoryAccess {
   /**
    * Records a write the board accepted in the keyboard's undo history. Call it
@@ -148,11 +159,24 @@ export interface HostContext {
    */
   use<T>(service: Service<T>): T | null;
   readonly keymap: KeymapAccess;
+  readonly keycodes: KeycodeNames;
   readonly history: HistoryAccess;
   readonly notify: NotifyAccess;
   readonly ui: UiAccess;
   /** Tells subscribers of the keyboard that extension state changed. */
   changed(): void;
+  /**
+   * Calls `fn` after the board, the keymap or extension state changed (an undo
+   * too), until the extension stops. Returns a function that ends it. Don't
+   * call it while rendering a view: views re-render by themselves.
+   */
+  onChange(fn: () => void): () => void;
+  /**
+   * Calls `fn` once when the extension stops: switched off, not running on
+   * this keyboard after all, or the keyboard disconnected. For what ViaLink
+   * doesn't clean up itself (it stops scheduled tasks and closes overlays).
+   */
+  onStop(fn: () => void): void;
 }
 
 /** The host API of a "standard" or "nonstandard" extension. */

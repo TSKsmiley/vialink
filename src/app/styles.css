@@ -87,6 +87,24 @@ p {
   border-radius: 6px;
 }
 
+/* What a loaded extension asks for: a red triangle next to it. */
+.extension-permissions {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-kumo-danger);
+  border-radius: 6px;
+}
+.extension-permissions > svg {
+  flex: none;
+  color: var(--color-kumo-danger);
+}
+.extension-permissions > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .editor {
   display: flex;
   flex-direction: column;
