@@ -32,4 +32,5 @@ The API is in [references/api.md](references/api.md) and a complete working file
 - To draw the keyboard, each key has `x`, `y`, `width` and `height` in key widths (1 = one key), and `rotationAngle` in degrees around `rotationX`, `rotationY`.
 - Put text on the page with `textContent` or DOM properties, not `innerHTML`: layouts and notes can come from other people's files. Attach handlers with `addEventListener`: `on…=` attributes and inline scripts don't run.
 - Leave colours to the page's own styles, which follow light and dark mode. For your own CSS use `var(--vl-text)`, `var(--vl-accent)` and `currentColor`. Give inputs labels.
-- Leave `network` out unless the extension can't work offline. If it needs a site, tell the user what is sent there.
+- Ask for no permission the extension can do without. Leave `network` out unless it can't work offline, and tell the user what is sent to each site. Where the reference offers keyboard commands (`group`), use them only for what `ctx.keymap` can't do.
+- If it uses hooks, await every write in a handler, or the write isn't part of the undo step, and keep handlers short: a slow one fails the user's operation.
