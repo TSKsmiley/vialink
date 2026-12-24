@@ -8,8 +8,10 @@
 // DeviceContext), one per extension: a read-only board view, keymap access,
 // undo history, notices, and device access limited by its group.
 //
-// Extensions are written in this repository only. Loading third-party code
-// needs a security design first: anything in the page has full WebHID access.
+// These are the built-in extensions. Extensions loaded from a file never get
+// this API: they run in a sandbox and reach ViaLink only through a smaller,
+// checked one (src/app/extensions/loaded/), because anything in the page has
+// full WebHID access.
 
 import type { PhysicalEncoder, PhysicalKey } from "../definition/definition.ts";
 import type { LayoutLabel } from "../definition/layoutOptions.ts";

@@ -48,6 +48,12 @@ See [NOTICE.md](NOTICE.md) for what comes from where.
 - **Lighting:** backlight, underglow and VialRGB effects, brightness, speed and colour, shown on
   the keyboard while you drag and undoable; Save stores them on the keyboard.
 - Save and load `.vil` files compatible with desktop Vial, or keep layouts in the browser.
+- **Your own extensions:** load one from a `.js` file (Extensions → Load extension…). It runs
+  sealed off in a sandbox: it can read the keymap and change keys, which you can undo, but it can't
+  send its own commands to the keyboard. It uses the internet only if its file lists the sites, and
+  ViaLink warns before loading it. Example:
+  [key-notes.js](public/examples/key-notes.js); guide:
+  [Loading an extension from a file](docs/extensions.md#loading-an-extension-from-a-file).
 - A device panel with a readable HID log (filters, export as a replayable trace) and a matrix tester.
 - Light and dark theme (follows the system, or pick one in the ⋯ menu); built with Cloudflare's
   [Kumo](https://github.com/cloudflare/kumo) components.
@@ -163,14 +169,16 @@ Builds made without the key (local ones, and CI before this setup) have no updat
   - `vil.ts`: `.vil` save and load.
   - `sim/`: a simulated keyboard that answers commands like the firmware, for tests and the demo.
 - `src/app/`: the React UI. `shell/` is the top bar, sidebar, undo and device panel; `keymap/` the
-  keymap view; `extensions/` the feature views; `ui/` wraps the Kumo components ViaLink uses;
-  `theme.css` holds the colour tokens.
+  keymap view; `extensions/` the feature views, and `extensions/loaded/` the sandbox that runs
+  extensions loaded from files; `ui/` wraps the Kumo components ViaLink uses; `theme.css` holds the
+  colour tokens.
 - `docs/`: guides in Markdown, and the website's page for each (`docs/*.html`). The build renders
   the Markdown into the page (`src/docs/markdown.ts`, wired up in `vite.config.ts`); edit the
   `.md` file only. `docs/screenshots/` holds this README's images, taken from the demo keyboard
   at 1440×800, twice the pixels.
 - `public/`: the web app manifest and its icons, which make the website installable as an app
-  (`src/app/install.ts` offers it in the ⋯ menu), and the favicon.
+  (`src/app/install.ts` offers it in the ⋯ menu), the favicon, and `examples/`, extensions to
+  load from a file.
 - `src-tauri/`: the desktop app's shell (Rust): window, app icons and the native HID commands.
 - `fixtures/`: keyboard definitions and `.vil` files used by tests.
 - `scripts/`: `dump_keycodes.py` and `dump_keymaps.py` regenerate the keycode tables and the

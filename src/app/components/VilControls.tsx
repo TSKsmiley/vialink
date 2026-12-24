@@ -6,7 +6,6 @@
 // Shown as the "Layouts" menu in the top bar; dropping a file on the page loads it.
 
 import { useEffect, useRef, useState } from "react";
-import { BUILTIN_EXTENSIONS } from "../../core/extensions/index.ts";
 import type { Keyboard } from "../../core/keyboard.ts";
 import {
   leftOutOfVil,
@@ -16,6 +15,7 @@ import {
   type LayoutRestorePlan,
 } from "../../core/vialink.ts";
 import { applyVilRestore, parseVil, planVilRestore, saveVil } from "../../core/vil.ts";
+import { allExtensions } from "../extensions/registry.tsx";
 import { downloadText, errorMessage, fileNameFor } from "../hooks.ts";
 import { defaultLayoutName, layoutStore, newLayoutId, requestPersistence } from "../storage/savedLayouts.ts";
 import { Button, DropdownMenu } from "../ui/index.ts";
@@ -68,7 +68,7 @@ export function VilControls({ keyboard, busy, setBusy, onError, onNotice, onTurn
       const read = readLayoutFile(text);
       const replan = (): LayoutRestorePlan =>
         read.kind === "vialink"
-          ? planLayoutRestore(keyboard, read.file, BUILTIN_EXTENSIONS)
+          ? planLayoutRestore(keyboard, read.file, allExtensions())
           : {
               ...planVilRestore(keyboard, parseVil(read.text)),
               notes: [],

@@ -26,6 +26,7 @@ import { keyOverridesUi } from "./key-overridesUi.tsx";
 import { altRepeatKeyUi } from "./alt-repeat-keyUi.tsx";
 import { qmkSettingsUi } from "./qmk-settingsUi.tsx";
 import { lightingUi } from "./lightingUi.tsx";
+import { loadedExtensions, loadedUis } from "./loaded/loaded.tsx";
 
 /**
  * What an extension's view gets: its own context (ctx: board, keymap, history,
@@ -130,10 +131,20 @@ export const APP_EXTENSIONS: readonly AppExtension[] = [
   lightingUi,
 ];
 
+/** The built-in UI entries and those of the extensions loaded from files. */
+export function appExtensions(): AppExtension[] {
+  return [...APP_EXTENSIONS, ...loadedUis()];
+}
+
+/** Every extension: the built-in ones, then those loaded from files (loaded/). */
+export function allExtensions(): KeyboardExtension<unknown>[] {
+  return [...BUILTIN_EXTENSIONS, ...loadedExtensions()];
+}
+
 /** UI entries whose core extension is active on this keyboard. */
 export function activeUi(keyboard: Keyboard): AppExtension[] {
   const active = new Set(keyboard.activeExtensions.map((a) => a.extension.id));
-  return APP_EXTENSIONS.filter((ui) => active.has(ui.id));
+  return appExtensions().filter((ui) => active.has(ui.id));
 }
 
 /** The views of the extensions running on `keyboard`, each with its extension. */
@@ -159,7 +170,7 @@ export function layerCommandsOf(keyboard: Keyboard): { command: LayerCommand; sh
 /** Shortcut conflicts among the switched-on extensions, for the Extensions dialog. */
 export function shortcutConflicts(extensions: readonly KeyboardExtension<unknown>[]) {
   const owners = extensions.flatMap((extension) => {
-    const ui = APP_EXTENSIONS.find((u) => u.id === extension.id);
+    const ui = appExtensions().find((u) => u.id === extension.id);
     return ui?.layerCommands ? [{ extension, commands: ui.layerCommands }] : [];
   });
   return resolveShortcuts(owners).conflicts;
@@ -258,7 +269,7 @@ export function saveDisabledExtensions(
 }
 
 export function enabledExtensions(disabled: Set<string>): KeyboardExtension<unknown>[] {
-  return BUILTIN_EXTENSIONS.filter((ext) => !disabled.has(ext.id));
+  return allExtensions().filter((ext) => !disabled.has(ext.id));
 }
 
 // ── When each extension was last turned on by hand (per browser) ────────────

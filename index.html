@@ -2,6 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- No frames from anywhere: an extension loaded from a file runs in a sandboxed srcdoc
+         frame (src/app/extensions/loaded/sandbox.ts), and this stops it from navigating that
+         frame to another site with what it saw in the URL. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ViaLink: configure Vial keyboards in your browser</title>
     <meta
