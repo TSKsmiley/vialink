@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Top bar of the app shell (design board 1): logo, device pill, lock
 // state, Undo/Redo, Layouts, Extensions and a "More" menu with the theme
-// switch, "Install ViaLink as an app" (when the browser offers it) and
-// Disconnect. Clicking the logo disconnects too, back to the start
+// switch, "Install ViaLink as an app" (when the browser offers it), the AI
+// apps (MCP server) settings (desktop app) and Disconnect. Clicking the logo disconnects too, back to the start
 // screen, as a site's logo goes home.
 //
 // The device pill opens the device side bar with the HID log (DevicePanel).

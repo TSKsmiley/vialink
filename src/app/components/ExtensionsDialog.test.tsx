@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { macrosExtension } from "../../core/extensions/macros.ts";
-import type { KeyboardExtension } from "../../core/extensions/types.ts";
+import { MCP_SERVER_EXTENSION_ID } from "../../core/extensions/mcp-server.api.ts";
+import type { KeyboardExtension, Platform } from "../../core/extensions/types.ts";
 import { Keyboard } from "../../core/keyboard.ts";
 import { installMacroSimulator } from "../../core/sim/macros.ts";
 import { SimulatedKeyboard } from "../../core/sim/simulatedKeyboard.ts";
@@ -20,11 +21,13 @@ function Harness({
   onClose = () => undefined,
   extensions,
   initiallyOff = [],
+  platform,
 }: {
   keyboard: Keyboard | null;
   onClose?: () => void;
   extensions?: readonly KeyboardExtension<unknown>[];
   initiallyOff?: string[];
+  platform?: Platform;
 }) {
   const [disabled, setDisabled] = useState(new Set<string>(initiallyOff));
   return (
@@ -37,6 +40,7 @@ function Harness({
       }}
       onClose={onClose}
       extensions={extensions}
+      platform={platform}
     />
   );
 }
@@ -112,6 +116,32 @@ describe("Extensions dialog", () => {
     await waitFor(() => expect(kb.extension(macrosExtension)).not.toBeNull());
     // The probe order is kept, as after a fresh connect (layer sharing first: layer names uses it).
     expect(kb.activeExtensions.map((a) => a.extension.id)).toEqual(["layer-sharing", "macros"]);
+  });
+
+  it("shows the MCP server as needing the desktop app on the website", () => {
+    render(<Harness keyboard={null} platform="web" initiallyOff={[MCP_SERVER_EXTENSION_ID]} />);
+    const app = screen.getByRole("group", { name: "ViaLink app" });
+    const box = within(app).getByRole("checkbox", { name: "MCP server for AI apps" }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect(within(app).getByText("Needs the ViaLink desktop app.")).toBeTruthy();
+    expect(within(app).queryByRole("button", { name: "Settings…" })).toBeNull();
+  });
+
+  it("switches the MCP server on in the desktop app and opens its settings", async () => {
+    render(<Harness keyboard={null} platform="desktop" initiallyOff={[MCP_SERVER_EXTENSION_ID]} />);
+    const app = screen.getByRole("group", { name: "ViaLink app" });
+    expect(within(app).getByText("0 of 1 on")).toBeTruthy();
+    fireEvent.click(within(app).getByRole("checkbox", { name: "MCP server for AI apps" }));
+    expect(within(app).getByText("1 of 1 on")).toBeTruthy();
+    expect(within(app).getByText("On.")).toBeTruthy();
+
+    fireEvent.click(within(app).getByRole("button", { name: "Settings…" }));
+    const settings = screen.getByRole("dialog", { name: "MCP server for AI apps" });
+    // No desktop app behind this test: the view says it couldn't read the server's status.
+    await waitFor(() => expect(within(settings).getByRole("alert")).toBeTruthy());
+    fireEvent.click(within(settings).getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("dialog", { name: "Extensions" })).toBeTruthy();
   });
 
   it("closes on Escape", () => {

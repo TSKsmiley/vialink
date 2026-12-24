@@ -1,6 +1,6 @@
 [package]
 name = "vialink"
-version = "0.1.0"
+version = "0.4.0"
 description = "ViaLink desktop app: a Vial keyboard configurator"
 license = "GPL-2.0-or-later"
 edition = "2021"
@@ -14,11 +14,15 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync"] }
 hidapi = "2.6"
+
+# To check for the tray's appindicator library before using it (tray.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
