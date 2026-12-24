@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DemoHost } from "./demoHost.ts";
 import { DEFAULT_PORT, MAX_BODY, checkRequest, replyFor, type HttpReply } from "./http.ts";
+import { extensionSkill } from "./extensionSkill.ts";
 import { Dispatcher, INSTRUCTIONS } from "./protocol.ts";
 import { makeTools } from "./tools.ts";
 
@@ -49,7 +50,7 @@ const options = parseArgs(process.argv.slice(2));
 const host = new DemoHost({ dataDir: options.dataDir, locked: options.locked });
 const dispatcher = new Dispatcher(
   makeTools(host),
-  { name: "vialink", version: "dev", instructions: INSTRUCTIONS },
+  { name: "vialink", version: "dev", instructions: INSTRUCTIONS, skills: [extensionSkill] },
   log,
 );
 

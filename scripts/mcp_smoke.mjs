@@ -12,6 +12,7 @@
 //   node scripts/mcp_smoke.mjs [--verbose]
 
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -135,6 +136,21 @@ const keyAt = (layout, layer, row, col) =>
     ann.get_keymap?.readOnlyHint === true && ann.set_key?.readOnlyHint === false,
   );
   check("layer clear is marked destructive", ann.clear_layer?.destructiveHint === true);
+
+  const skills = (await s.rpc("skills/list", {})).result?.skills ?? [];
+  const uris = skills[0]?.resources.map((r) => r.uri) ?? [];
+  const files = await Promise.all(uris.map((uri) => s.rpc("resources/read", { uri })));
+  check(
+    "the make-vialink-extension skill is served, with files that match their digests",
+    skills[0]?.frontmatter.name === "make-vialink-extension" &&
+      files.length === 3 &&
+      files.every((f, i) => {
+        const hash = createHash("sha256").update(f.result.contents[0].text).digest("hex");
+        return skills[0].resources[i].digest === `sha256:${hash}`;
+      }),
+  );
+  const guide = await s.rpc("tools/call", { name: "get_extension_guide", arguments: {} });
+  check("get_extension_guide returns the same files", guide.result?.content?.length === files.length);
 
   const kbs = (await s.call("list_keyboards")).data.keyboards;
   check(

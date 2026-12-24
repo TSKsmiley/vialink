@@ -26,6 +26,7 @@ import { clearLayer, planPaste, snapshotLayer, swapLayers } from "../core/layers
 import { runUnlock } from "../core/unlock.ts";
 import { planLayoutRestore, readLayoutFile, saveVialink, type LayoutRestorePlan } from "../core/vialink.ts";
 import { applyVilRestore, parseVil, planVilRestore, saveVil } from "../core/vil.ts";
+import { extensionGuideTool } from "./extensionSkill.ts";
 import { slug, stamp, unlockKeys, type SavedLayout, type ToolHost } from "./host.ts";
 import { ToolError, type Tool } from "./protocol.ts";
 
@@ -1058,5 +1059,6 @@ export function makeTools(host: ToolHost): Tool[] {
           : "Locked.";
       },
     },
+    extensionGuideTool,
   ];
 }

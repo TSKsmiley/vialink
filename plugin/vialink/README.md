@@ -41,6 +41,9 @@ undo history, and ViaLink and Claude never fight over the keyboard.
 | `get_lighting`, `export_vil`                 | `load_vil` (with `dry_run`), `undo_last`, `redo_last` |
 |                                              | `unlock`, `lock`                                      |
 
+`get_extension_guide` reads no keyboard: it teaches the AI to make your own ViaLink extension (plugin),
+a `.js` file you load in **Extensions → Load extension…**.
+
 ## AI apps that only run commands (stdio)
 
 `bridge/vialink-mcp-bridge.mjs` is a dependency-free stdio ↔ HTTP bridge (Node.js 18+) for clients

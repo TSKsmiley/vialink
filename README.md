@@ -240,6 +240,14 @@ keymap, layers, layer names, tap dance, combos, macros, key overrides, QMK setti
 to the keyboard, show up live in the window and go into its undo history, so ViaLink and the AI
 never fight over the device.
 
+The server also teaches the AI to make extensions, so a user can ask theirs for one and load the
+file it writes. The `make-vialink-extension` skill has the steps (`src/mcp/skills/`), the API reference
+and an example; the last two are cut from `docs/extensions.md` and `public/examples/key-notes.js` at
+build time (`src/mcp/extensionSkill.ts`), so editing those updates the skill. Clients that support
+[skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview)
+(`io.modelcontextprotocol/skills`) list it as a skill; for the others, the `get_extension_guide` tool
+returns the same files.
+
 It is an extension, off by default and in the desktop app only (the website lists it as needing
 the desktop app): turn on **MCP server for AI apps** under Extensions > ViaLink app. While it is
 on, closing the window keeps ViaLink running in the tray (Open ViaLink, Quit ViaLink; on Linux the
