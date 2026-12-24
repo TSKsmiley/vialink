@@ -545,8 +545,9 @@ It can change keys, which you can undo, and draw anything in its own view.
 What it can still do: a file written to leak can hide a little data in the name of a site it asks
 the browser to get ready to connect to (`<link rel="preconnect">`). WebKitGTK, the desktop app's
 browser on Linux, does make that connection. So don't count on the sandbox to keep the layout and
-keymap from a hostile file; it can't read macros, and the keyboard itself stays out of its reach. Load files from people you trust all the same: an extension could still
-rearrange a keymap in ways you notice only later.
+keymap from a hostile file; it can't read macros, and the keyboard itself stays out of its reach.
+Load files from people you trust all the same: an extension could still rearrange a keymap in ways
+you notice only later.
 
 These walls are pinned by tests (`loaded.test.tsx`: the frame's `sandbox` and `allow`, the
 policy, ViaLink's `frame-src`) and were checked by hand in Chrome and WebKitGTK with a file that
