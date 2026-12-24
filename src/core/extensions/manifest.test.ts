@@ -4,8 +4,11 @@ import { describe, expect, it } from "vitest";
 import { Keyboard } from "../keyboard.ts";
 import { SimulatedKeyboard } from "../sim/simulatedKeyboard.ts";
 import { RequestQueue } from "../transport/queue.ts";
-import { BUILTIN_EXTENSIONS } from "./index.ts";
+import { APP_LEVEL_EXTENSIONS, BUILTIN_EXTENSIONS } from "./index.ts";
+import { MCP_SERVER_EXTENSION_ID } from "./mcp-server.api.ts";
 import {
+  appLevelProblems,
+  availableOn,
   dependencyOrder,
   findCycle,
   manifestProblems,
@@ -14,7 +17,12 @@ import {
   resolveActive,
 } from "./manifest.ts";
 import { vialGetKeyboardId } from "../protocol/commands.ts";
-import { ExtensionCommandError, type DeviceContext, type KeyboardExtension } from "./types.ts";
+import {
+  ExtensionCommandError,
+  type AppLevelExtension,
+  type DeviceContext,
+  type KeyboardExtension,
+} from "./types.ts";
 
 type Fake = KeyboardExtension<unknown> & { probes: number };
 
@@ -46,6 +54,37 @@ const ids = (exts: readonly { id: string }[]) => exts.map((e) => e.id);
 describe("built-in extension manifests", () => {
   it("name only known extensions, provide prefixed ids and have no dependency cycle", () => {
     expect(manifestProblems(BUILTIN_EXTENSIONS)).toEqual([]);
+  });
+});
+
+describe("app-level extension manifests", () => {
+  const app = (id: string, platforms: AppLevelExtension["platforms"]): AppLevelExtension => ({
+    id,
+    name: id,
+    description: "",
+    group: "app",
+    platforms,
+  });
+
+  it("built-in ones have ids of their own and run somewhere", () => {
+    expect(appLevelProblems(APP_LEVEL_EXTENSIONS, BUILTIN_EXTENSIONS)).toEqual([]);
+  });
+
+  it("the MCP server is desktop-only and off by default, apart from the keyboard extensions", () => {
+    const mcp = APP_LEVEL_EXTENSIONS.find((e) => e.id === MCP_SERVER_EXTENSION_ID);
+    expect(mcp).toMatchObject({ group: "app", platforms: ["desktop"], defaultOff: true });
+    expect(availableOn(mcp!, "desktop")).toBe(true);
+    expect(availableOn(mcp!, "web")).toBe(false);
+    expect(BUILTIN_EXTENSIONS.some((e) => e.id === MCP_SERVER_EXTENSION_ID)).toBe(false);
+    // Every keyboard extension stays on by default.
+    expect(BUILTIN_EXTENSIONS.filter((e) => e.defaultOff)).toEqual([]);
+  });
+
+  it("reports an id shared with a keyboard extension and a missing platform", () => {
+    expect(appLevelProblems([app("macros", ["web"]), app("nowhere", [])], [ext("macros")])).toEqual([
+      'Two extensions have the id "macros".',
+      "nowhere: runs on no platform.",
+    ]);
   });
 });
 

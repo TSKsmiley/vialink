@@ -15,7 +15,7 @@
 
 import { isStandardCommand } from "../protocol/standard.ts";
 import { isCoreService } from "./services.ts";
-import type { KeyboardExtension } from "./types.ts";
+import type { AppLevelExtension, KeyboardExtension, Platform } from "./types.ts";
 
 /** Something an extension offers others: a service or a hook point. Ids start with the owner's id. */
 export interface ExtensionPoint {
@@ -157,6 +157,29 @@ export function manifestProblems(exts: readonly Ext[]): string[] {
   const cycle = findCycle(exts);
   if (cycle) problems.push(`Dependency cycle: ${cycle.join(" → ")}.`);
   return problems;
+}
+
+/**
+ * Problems with the app-level extensions' manifests, next to the keyboard
+ * extensions (ids are shared by both: the switches are one set).
+ */
+export function appLevelProblems(
+  app: readonly AppLevelExtension[],
+  keyboard: readonly KeyboardExtension<unknown>[],
+): string[] {
+  const problems: string[] = [];
+  const ids = new Set(keyboard.map((e) => e.id));
+  for (const ext of app) {
+    if (ids.has(ext.id)) problems.push(`Two extensions have the id "${ext.id}".`);
+    ids.add(ext.id);
+    if (ext.platforms.length === 0) problems.push(`${ext.id}: runs on no platform.`);
+  }
+  return problems;
+}
+
+/** Whether an app-level extension can run on `platform`. */
+export function availableOn(ext: AppLevelExtension, platform: Platform): boolean {
+  return ext.platforms.includes(platform);
 }
 
 /** Every extension in `all` that requires `id`, directly or through others. */

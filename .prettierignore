@@ -8,3 +8,4 @@ LICENSE
 .memory
 src-tauri/target
 src-tauri/gen
+plugin/vialink/server/
