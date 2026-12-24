@@ -16,7 +16,7 @@ import { ExtensionsDialog } from "../../components/ExtensionsDialog.tsx";
 import { activePanels, enabledExtensions } from "../registry.tsx";
 import { loadedExtensions, loadedProblem, setHiddenRunnerForTests } from "./loaded.tsx";
 import type { ManifestInfo } from "./runtime.ts";
-import { openSandbox, sandboxPolicy } from "./sandbox.ts";
+import { openSandbox, sandboxDocument, sandboxPolicy } from "./sandbox.ts";
 import { keepRecord, loadedRecords, resetRecordsForTests, type LoadedRecord } from "./store.ts";
 
 const INFO: ManifestInfo = {
@@ -230,6 +230,17 @@ describe("the sandbox's walls", () => {
     expect(sandboxPolicy()).not.toContain("connect-src");
     expect(sandboxPolicy(["https://api.example.com"])).toContain("; connect-src https://api.example.com;");
     expect(sandboxPolicy()).not.toMatch(/'unsafe-eval'|\*|https?:(?!\/\/api)/);
+  });
+
+  it("the page removes WebRTC and stops inline scripts before the extension's file runs", () => {
+    const page = sandboxDocument();
+    const removed = page.indexOf("delete globalThis[key]");
+    const closed = page.indexOf('noInline.content = "script-src blob:"');
+    expect(removed).toBeGreaterThan(0);
+    expect(closed).toBeGreaterThan(removed);
+    expect(page.indexOf("await import(url)")).toBeGreaterThan(closed);
+    // The page's own script must still get past the policy it starts with.
+    expect(sandboxPolicy()).toContain("script-src 'unsafe-inline' blob:");
   });
 
   it("ViaLink's page allows no frames, so a sandbox can't navigate itself to another site", () => {
