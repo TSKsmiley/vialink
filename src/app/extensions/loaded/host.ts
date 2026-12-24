@@ -8,14 +8,18 @@
 // applies ViaLink's own rules (a loaded extension is "compatible": no device
 // access; keymap writes are checked, queued and undoable). ViaLink-only.
 
-import type { HostContext } from "../../../core/extensions/types.ts";
+import type { HostContext, OverlayHandle } from "../../../core/extensions/types.ts";
+import type { TaskHandle } from "../../../core/scheduler.ts";
 import type { StateHandle } from "../../../core/extensions/state.ts";
-import type { HostMessage, RuntimeMessage, Snapshot } from "./runtime.ts";
+import type { HostMessage, Job, Marks, RuntimeMessage, Snapshot } from "./runtime.ts";
 
 /** Largest value one state may hold, as JSON. */
 export const MAX_STATE_BYTES = 256 * 1024;
 const MAX_STATES = 32;
 const MAX_MESSAGE = 500;
+const MAX_TASKS = 32;
+const MAX_OVERLAYS = 4;
+const MAX_MARK_TEXT = 200;
 /** An undo group the extension opened closes on its own after this long. */
 export const GROUP_TIMEOUT_MS = 30_000;
 
@@ -24,6 +28,8 @@ export interface SessionEvents {
   onResult?(value: unknown): void;
   /** The extension failed, before or after its result. */
   onError?(message: string): void;
+  /** The marks its decorations make changed. */
+  onMarks?(marks: Marks): void;
   /** The view's page height changed. */
   onHeight?(px: number): void;
 }
@@ -44,8 +50,30 @@ function text(value: unknown, max: number, what: string): string {
   return value;
 }
 
+/** `marks` from the sandbox with only what a mark may hold; anything else is left out. */
+function cleanMarks(marks: unknown, ctx: HostContext): Marks {
+  const out: Marks = { keycap: {}, layerCard: {} };
+  const { keycap, layerCard } = (marks ?? {}) as { keycap?: unknown; layerCard?: unknown };
+  const get = (from: unknown, key: string) =>
+    from && typeof from === "object" && Object.hasOwn(from, key)
+      ? ((from as Record<string, unknown>)[key] as Record<string, unknown> | null)
+      : null;
+  const short = (x: unknown) => (typeof x === "string" && x ? x.slice(0, MAX_MARK_TEXT) : undefined);
+  for (let layer = 0; layer < ctx.board.layers; layer++) {
+    const card = get(layerCard, String(layer));
+    const cardText = short(card?.text);
+    if (cardText) out.layerCard[layer] = { text: cardText, title: short(card?.title) };
+    for (const { row, col } of ctx.board.keys) {
+      const id = `${layer},${row},${col}`;
+      const mark = get(keycap, id);
+      if (mark) out.keycap[id] = { dot: mark.dot === true, title: short(mark.title) };
+    }
+  }
+  return out;
+}
+
 /** A JSON copy of `value`, or an error when it isn't JSON or is too big. */
-function jsonCopy(value: unknown, what: string): unknown {
+export function jsonCopy(value: unknown, what: string): unknown {
   let json: string | undefined;
   try {
     json = JSON.stringify(value);
@@ -93,8 +121,11 @@ export function snapshotOf(
       encoderCount: b.encoderCount,
       keys: b.keys.map((k) => ({ ...k })),
       encoders: b.encoders.map((e) => ({ ...e })),
+      layoutLabels: b.layoutLabels,
       layoutOptions: b.layoutOptions,
       macroCount: b.macroCount,
+      macroMemory: b.macroMemory,
+      capabilities: b.capabilities,
     },
     keymap,
     encoders,
@@ -112,6 +143,10 @@ export function snapshotOf(
 export class SandboxSession {
   private readonly states = new Map<string, StateHandle<unknown>>();
   private readonly groups = new Map<number, { close: () => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly tasks = new Map<number, TaskHandle>();
+  private readonly overlays = new Map<number, OverlayHandle>();
+  private readonly jobs = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private nextJob = 1;
   private nextGroup = 1;
   private asking = false;
   private sent = "";
@@ -143,16 +178,38 @@ export class SandboxSession {
     this.post({ t: "snapshot", snapshot });
   }
 
+  /** Asks the sandbox to do `job`, on the latest board, keymap and state. Rejects with its error. */
+  run(job: Job): Promise<unknown> {
+    if (this.disposed) return Promise.reject(new Error("It has stopped."));
+    this.sync();
+    const id = this.nextJob++;
+    return new Promise((resolve, reject) => {
+      this.jobs.set(id, { resolve, reject });
+      this.post({ t: "run", id, job });
+    });
+  }
+
+  /** True while a question of the extension's is open. */
+  get isAsking(): boolean {
+    return this.asking;
+  }
+
   /** Remembers `snapshot` as sent (it went with the start message). */
   markSent(snapshot: Snapshot | null): void {
     this.sent = snapshot ? JSON.stringify(snapshot) : "";
   }
 
-  /** Stops answering, closes any undo group the extension left open and the port. */
+  /** Stops answering, and ends what the extension left open: undo groups, tasks, overlays, the port. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     for (const id of [...this.groups.keys()]) this.closeGroup(id);
+    for (const task of this.tasks.values()) task.stop();
+    for (const overlay of this.overlays.values()) overlay.close();
+    for (const job of this.jobs.values()) job.reject(new Error("It has stopped."));
+    this.tasks.clear();
+    this.overlays.clear();
+    this.jobs.clear();
     this.port.onmessage = null;
     this.port.close();
   }
@@ -173,6 +230,19 @@ export class SandboxSession {
         this.events.onError?.(typeof message === "string" ? message.slice(0, MAX_MESSAGE) : "Unknown error.");
         return;
       }
+      case "ran": {
+        const { id, ok, value, error } = msg as { id: number; ok: unknown; value?: unknown; error?: unknown };
+        const job = this.jobs.get(id);
+        if (!job) return;
+        this.jobs.delete(id);
+        if (ok === true) job.resolve(value);
+        else
+          job.reject(new Error(typeof error === "string" ? error.slice(0, MAX_MESSAGE) : "Unknown error."));
+        return;
+      }
+      case "marks":
+        if (this.ctx) this.events.onMarks?.(cleanMarks((msg as { marks?: unknown }).marks, this.ctx));
+        return;
       case "height": {
         const px = (msg as { px?: unknown }).px;
         if (typeof px === "number" && Number.isFinite(px))
@@ -227,10 +297,10 @@ export class SandboxSession {
       }
       case "keycodes.parse": {
         const name = text(args[0], 200, "The keycode name");
-        return this.context().board.keycodes.parse(name);
+        return this.context().keycodes.parse(name);
       }
       case "keycodes.name":
-        return this.context().board.codeName(whole(args[0], 0, 0xffff, "The keycode"));
+        return this.context().keycodes.name(whole(args[0], 0, 0xffff, "The keycode"));
       case "state.open": {
         const ctx = this.context();
         const name = text(args[0], 64, "The state's name");
@@ -277,6 +347,67 @@ export class SandboxSession {
         } finally {
           this.asking = false;
         }
+      }
+      case "changed":
+        this.context().changed();
+        return null;
+      case "schedule.start": {
+        const { schedule } = this.context();
+        const n = whole(args[0], 1, Number.MAX_SAFE_INTEGER, "The task");
+        const how = args[1];
+        const ms = args[2];
+        const { name, kind = "background" } = (args[3] ?? {}) as { name?: unknown; kind?: unknown };
+        if (typeof ms !== "number" || !(ms >= 0 && ms < 2 ** 31)) {
+          throw new CallError("The time must be a number of milliseconds, 0 or more.");
+        }
+        if (kind !== "live" && kind !== "background")
+          throw new CallError('kind must be "live" or "background".');
+        if (this.tasks.has(n)) throw new CallError("That task is already scheduled.");
+        if (this.tasks.size >= MAX_TASKS) throw new CallError(`At most ${MAX_TASKS} scheduled tasks.`);
+        const options = { name: text(name, 60, "The task's name"), kind } as const;
+        const run = async () => {
+          if (how !== "every") this.tasks.delete(n);
+          try {
+            await this.run({ what: "task", n });
+          } catch (err) {
+            if (this.disposed) return;
+            this.events.onError?.(err instanceof Error ? err.message : String(err));
+            throw err;
+          }
+        };
+        if (how === "every") this.tasks.set(n, schedule.every(ms, run, options));
+        else if (how === "once") this.tasks.set(n, schedule.once(ms, run, options));
+        else if (how === "idle") this.tasks.set(n, schedule.idle(run, options));
+        else throw new CallError("Schedule with every, once or idle.");
+        return null;
+      }
+      case "schedule.stop": {
+        const n = whole(args[0], 1, Number.MAX_SAFE_INTEGER, "The task");
+        this.tasks.get(n)?.stop();
+        this.tasks.delete(n);
+        return null;
+      }
+      case "overlay.open": {
+        const { ui } = this.context();
+        const n = whole(args[0], 1, Number.MAX_SAFE_INTEGER, "The overlay");
+        const { anchor, title, body } = (args[1] ?? {}) as Record<string, unknown>;
+        if (this.overlays.has(n)) throw new CallError("That overlay is already open.");
+        if (this.overlays.size >= MAX_OVERLAYS) throw new CallError(`At most ${MAX_OVERLAYS} overlays.`);
+        this.overlays.set(
+          n,
+          ui.overlay({
+            anchor: text(anchor, 100, "The overlay's anchor"),
+            title: `${this.name}: ${text(title, 100, "The overlay's title")}`,
+            body: body === undefined ? undefined : text(body, MAX_MESSAGE, "The overlay's text"),
+          }),
+        );
+        return null;
+      }
+      case "overlay.close": {
+        const n = whole(args[0], 1, Number.MAX_SAFE_INTEGER, "The overlay");
+        this.overlays.get(n)?.close();
+        this.overlays.delete(n);
+        return null;
       }
       case "group.start": {
         const ctx = this.context();

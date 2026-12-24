@@ -14,9 +14,9 @@ import { SimulatedKeyboard } from "../../../core/sim/simulatedKeyboard.ts";
 import { RequestQueue } from "../../../core/transport/queue.ts";
 import { ExtensionsDialog } from "../../components/ExtensionsDialog.tsx";
 import { activePanels, enabledExtensions } from "../registry.tsx";
-import { loadedExtensions, loadedProblem, setHiddenRunnerForTests } from "./loaded.tsx";
+import { loadedExtensions, loadedProblem, setSandboxOpenerForTests } from "./loaded.tsx";
 import type { ManifestInfo } from "./runtime.ts";
-import { openSandbox, sandboxPolicy } from "./sandbox.ts";
+import { openSandbox, sandboxPolicy, type SandboxOpener } from "./sandbox.ts";
 import { keepRecord, loadedRecords, resetRecordsForTests, type LoadedRecord } from "./store.ts";
 
 const INFO: ManifestInfo = {
@@ -27,6 +27,11 @@ const INFO: ManifestInfo = {
   view: "Key notes",
   probe: true,
   network: [],
+  requires: [],
+  optional: [],
+  conflicts: [],
+  hooks: [],
+  marks: false,
 };
 const record = (more: Partial<LoadedRecord> = {}): LoadedRecord => ({
   ...INFO,
@@ -38,15 +43,30 @@ const record = (more: Partial<LoadedRecord> = {}): LoadedRecord => ({
 
 let probeAnswer: () => Promise<unknown> = async () => true;
 
+/** A sandbox that answers its probe with probeAnswer. */
+const openStandIn: SandboxOpener = ({ events }) => {
+  probeAnswer().then(
+    (value) => events?.onResult?.(value),
+    (err: Error) => events?.onError?.(err.message),
+  );
+  return {
+    frame: document.createElement("iframe"),
+    sync: () => undefined,
+    run: async () => null,
+    asking: false,
+    dispose: () => undefined,
+  };
+};
+
 beforeEach(() => {
   localStorage.clear();
   resetRecordsForTests();
   probeAnswer = async () => true;
-  setHiddenRunnerForTests(async () => probeAnswer());
+  setSandboxOpenerForTests(openStandIn);
 });
 afterEach(() => {
   cleanup();
-  setHiddenRunnerForTests(null);
+  setSandboxOpenerForTests(null);
 });
 
 async function board(extensions = enabledExtensions(new Set())) {

@@ -4,10 +4,11 @@ import type { ExtensionGroup, KeyboardExtension } from "../../core/extensions/ty
 import type { Keyboard } from "../../core/keyboard.ts";
 import { loadedExtensions, loadedProblem, loadedRecord } from "../extensions/loaded/loaded.tsx";
 import type { ManifestInfo } from "../extensions/loaded/runtime.ts";
-import { runHidden } from "../extensions/loaded/sandbox.ts";
+import { readManifest as readFileManifest } from "../extensions/loaded/sandbox.ts";
 import {
   keepRecord,
   loadedRecords,
+  dependencyProblem,
   manifestProblem,
   MAX_SOURCE_BYTES,
   removeRecord,
@@ -75,7 +76,7 @@ interface Offer {
 }
 
 const readManifest = async (source: string, fileName: string) =>
-  (await runHidden("manifest", source, null, fileName)) as ManifestInfo;
+  (await readFileManifest(source, fileName)) as ManifestInfo;
 
 /**
  * Turns built-in features on and off, in foldable groups (design board
@@ -124,31 +125,32 @@ export function ExtensionsDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, question, offer, removing]);
 
-  const apply = async (changes: readonly SwitchChange[]) => {
+  // `all` and `from` default to what this render shows; a load has just changed both.
+  const apply = async (changes: readonly SwitchChange[], all = extensions, from = disabled) => {
     setQuestion(null);
-    const next = switchedOff(disabled, changes);
+    const next = switchedOff(from, changes);
     const turnedOn = changes.filter((c) => c.on).map((c) => c.id);
     if (turnedOn.length > 0) markTurnedOn(turnedOn);
     onChange(next);
     if (!keyboard) return;
-    const exts = switchesFor(changes, extensions);
+    const exts = switchesFor(changes, all);
     setChecking(changes[0].on ? changes[0].id : null);
     try {
       await keyboard.setExtensionsEnabled(exts);
     } catch (err) {
-      onError(`${nameOf(changes[0].id)}: ${errorMessage(err)}`);
+      onError(`${all.find((e) => e.id === changes[0].id)?.name}: ${errorMessage(err)}`);
     } finally {
       setChecking(null);
     }
   };
 
-  const toggle = async (ext: KeyboardExtension<unknown>, on: boolean) => {
+  const toggle = async (ext: KeyboardExtension<unknown>, on: boolean, all = extensions, from = disabled) => {
     let plan;
-    if (!on) plan = planTurnOff(ext, extensions, disabled);
+    if (!on) plan = planTurnOff(ext, all, from);
     else {
       setChecking(ext.id);
       try {
-        plan = await planTurnOnFor(keyboard, ext, extensions, disabled);
+        plan = await planTurnOnFor(keyboard, ext, all, from);
       } catch (err) {
         onError(`${ext.name}: ${errorMessage(err)}`);
         return;
@@ -157,7 +159,7 @@ export function ExtensionsDialog({
       }
     }
     if (plan.question) setQuestion({ text: plan.question, changes: plan.changes });
-    else await apply(plan.changes);
+    else await apply(plan.changes, all, from);
   };
 
   /** Reads the chosen file and asks whether to load it. */
@@ -173,7 +175,7 @@ export function ExtensionsDialog({
     try {
       const source = await file.text();
       const info = await inspect(source, file.name);
-      const problem = manifestProblem(info);
+      const problem = manifestProblem(info) ?? dependencyProblem(info, extensions);
       if (problem) throw new Error(problem);
       setOffer({ info, source, fileName: file.name, replaces: loadedRecord(info.id) });
     } catch (err) {
@@ -192,23 +194,17 @@ export function ExtensionsDialog({
       onError(errorMessage(err));
       return;
     }
+    const all = allExtensions();
     const ext = loadedExtensions().find((x) => x.id === info.id)!;
-    markTurnedOn([ext.id]);
-    const next = new Set(disabled);
-    next.delete(ext.id);
-    onChange(next);
-    if (!keyboard) return;
-    setChecking(ext.id);
+    // Off until its switch goes on below, which may ask first (it needs or conflicts with others).
+    const off = new Set(disabled).add(ext.id);
+    onChange(off);
     try {
-      await keyboard.setExtensionsEnabled([
-        ...(replaces ? [{ extension: ext, enabled: false }] : []),
-        { extension: ext, enabled: true },
-      ]);
+      if (replaces) await keyboard?.setExtensionsEnabled([{ extension: ext, enabled: false }]);
     } catch (err) {
       onError(`${ext.name}: ${errorMessage(err)}`);
-    } finally {
-      setChecking(null);
     }
+    await toggle(ext, true, all, off);
   };
 
   /** Stops a loaded extension and forgets its file. */
@@ -399,6 +395,12 @@ export function ExtensionsDialog({
                   change it makes.
                 </li>
                 {offer.info.view && <li>It adds &ldquo;{offer.info.view}&rdquo; to the editor.</li>}
+                {offer.info.hooks.length > 0 && (
+                  <li>
+                    It joins in when you clear, swap, copy or paste layers, and can stop or change that.
+                  </li>
+                )}
+                {offer.info.marks && <li>It can mark keys and layers in the editor.</li>}
                 <li>It can keep its own data in layout files and in this browser.</li>
                 {offer.info.network.length === 0 && <li>It isn&rsquo;t allowed on the internet.</li>}
               </ul>

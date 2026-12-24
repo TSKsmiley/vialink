@@ -70,7 +70,12 @@ export type HookHandler =
   | {
       readonly hook: string;
       readonly phase: "filter";
-      readonly run: (plan: unknown, event: unknown, ctx: Ctx, state: unknown) => FilterResult<unknown>;
+      readonly run: (
+        plan: unknown,
+        event: unknown,
+        ctx: Ctx,
+        state: unknown,
+      ) => FilterResult<unknown> | Promise<FilterResult<unknown>>;
     }
   | {
       readonly hook: string;
@@ -88,7 +93,7 @@ export function on<Event, Plan, State = unknown>(
 ): HookHandler;
 export function on<Event, Plan, State = unknown>(
   phase: PhaseRef<"filter", Event, Plan>,
-  run: (plan: Plan, event: Event, ctx: Ctx, state: State) => FilterResult<Plan>,
+  run: (plan: Plan, event: Event, ctx: Ctx, state: State) => FilterResult<Plan> | Promise<FilterResult<Plan>>,
 ): HookHandler;
 export function on<Event, Plan, State = unknown>(
   phase: PhaseRef<"after", Event, Plan>,

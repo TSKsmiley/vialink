@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Loaded extensions as ViaLink extensions: each file the user loaded (store.ts)
 // becomes a "compatible" KeyboardExtension, which has no device access, and an
-// AppExtension with its view. Its probe and its view run the file in a sandbox
-// (sandbox.ts); the keyboard sees an ordinary extension. ViaLink-only.
+// AppExtension with its view. Its core part (core.ts: probe, hooks, marks, tasks)
+// and its view each run the file in a sandbox (sandbox.ts); the keyboard sees an
+// ordinary extension. ViaLink-only.
 
 import type { CompatibleExtension, KeyboardExtension } from "../../../core/extensions/types.ts";
+import type { Decorations } from "../commands.ts";
 import type { AppExtension, ExtensionPanel, PanelProps } from "../registry.tsx";
 import { LoadedView } from "./LoadedView.tsx";
-import { runHidden, type HiddenRunner } from "./sandbox.ts";
+import { type CoreRun, hookHandlers, startCore } from "./core.ts";
+import { openSandbox, type SandboxOpener } from "./sandbox.ts";
 import { loadedRecords, type LoadedRecord } from "./store.ts";
 
 interface Entry {
@@ -20,11 +23,11 @@ const entries = new Map<string, Entry>();
 /** Why a loaded extension's last probe failed, by id (shown in the Extensions dialog). */
 const problems = new Map<string, string>();
 
-let runner: HiddenRunner = runHidden;
+let opener: SandboxOpener = openSandbox;
 
-/** Replaces the hidden runner (tests, which have no real frames). */
-export function setHiddenRunnerForTests(next: HiddenRunner | null): void {
-  runner = next ?? runHidden;
+/** Replaces how core parts' sandboxes open (tests, which have no real frames). */
+export function setSandboxOpenerForTests(next: SandboxOpener | null): void {
+  opener = next ?? openSandbox;
   entries.clear();
   problems.clear();
 }
@@ -39,11 +42,16 @@ function entryFor(record: LoadedRecord): Entry {
     name: record.name,
     description: record.description,
     group: "compatible",
+    requires: record.requires,
+    optional: record.optional,
+    conflicts: record.conflicts,
+    hooks: hookHandlers(record),
     async probe(ctx) {
       problems.delete(record.id);
-      if (!record.probe) return {};
+      // A file with only a view has no core part to run.
+      if (!record.probe && record.hooks.length === 0 && !record.marks) return {};
       try {
-        return (await runner("probe", record.source, ctx, record.name)) === true ? {} : null;
+        return await startCore(opener, record, record.source, ctx);
       } catch (err) {
         problems.set(record.id, message(err));
         return null;
@@ -60,7 +68,17 @@ function entryFor(record: LoadedRecord): Entry {
         },
       ]
     : [];
-  const entry = { record, core, ui: { id: record.id, panels } };
+  const ui: AppExtension = {
+    id: record.id,
+    panels,
+    ...(record.marks && {
+      decorations: {
+        keycap: ({ layer, row, col }, run) => run.marks.keycap[`${layer},${row},${col}`] ?? null,
+        layerCard: (layer, run) => run.marks.layerCard[layer] ?? null,
+      } satisfies Decorations<CoreRun> as Decorations,
+    }),
+  };
+  const entry = { record, core, ui };
   entries.set(record.id, entry);
   return entry;
 }

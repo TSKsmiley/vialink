@@ -24,7 +24,12 @@ export interface RuntimeEnv {
   watchErrors?(report: (message: string) => void): void;
 }
 
-export type SandboxMode = "manifest" | "probe" | "view";
+/**
+ * What a sandbox runs the file for: to read its manifest, as its core part (the
+ * probe, hooks, marks and scheduled tasks, for as long as the extension runs) or
+ * to draw its view.
+ */
+export type SandboxMode = "manifest" | "core" | "view";
 
 export interface StartData {
   mode: SandboxMode;
@@ -33,7 +38,7 @@ export interface StartData {
   snapshot: Snapshot | null;
 }
 
-/** The board as plain data (BoardView without the keycode table). */
+/** The board as plain data (BoardView without the keycode table, see ctx.keycodes). */
 export interface BoardSnapshot {
   viaProtocol: number;
   vialProtocol: number;
@@ -45,8 +50,11 @@ export interface BoardSnapshot {
   encoderCount: number;
   keys: readonly unknown[];
   encoders: readonly unknown[];
+  layoutLabels: readonly unknown[] | null;
   layoutOptions: number;
   macroCount: number;
+  macroMemory: number;
+  capabilities: unknown;
 }
 
 export interface Snapshot {
@@ -77,6 +85,41 @@ export interface ManifestInfo {
    * none. ViaLink warns before loading a file that asks for any.
    */
   network: string[];
+  /** Extensions it needs, uses when they run, and can't run with (types.ts, ExtensionBase). */
+  requires: string[];
+  optional: string[];
+  conflicts: string[];
+  /** The hook points it handles, in the file's order. */
+  hooks: { hook: string; phase: HookPhase }[];
+  /** Whether it marks keycaps and layer cards. */
+  marks: boolean;
+}
+
+export type HookPhase = "before" | "filter" | "after";
+
+/** The marks an extension's decorations put on the keyboard, as plain data. */
+export interface Marks {
+  /** By "layer,row,col". */
+  keycap: Record<string, { dot?: boolean; title?: string }>;
+  /** By layer. */
+  layerCard: Record<string, { text: string; title?: string }>;
+}
+
+/** Something ViaLink asks a running sandbox to do. */
+export type Job =
+  /** Handle hook `n` of the file's `hooks`; `can` names the functions the event offers. */
+  | { what: "hook"; n: number; event: unknown; plan?: unknown; can: string[] }
+  /** Run scheduled task `n` (the sandbox's own number for it). */
+  | { what: "task"; n: number };
+
+/** What a hook handler did, for ViaLink to carry out. */
+export interface HookOutcome {
+  vetoes: string[];
+  confirms: string[];
+  /** What it handed to event.put. */
+  puts: unknown[];
+  /** A filter's answer. */
+  plan?: unknown;
 }
 
 /** Messages the runtime sends ViaLink. */
@@ -84,13 +127,17 @@ export type RuntimeMessage =
   | { t: "call"; id: number; m: string; a: unknown[] }
   | { t: "result"; value: unknown }
   | { t: "error"; message: string }
+  | { t: "ran"; id: number; ok: true; value: unknown }
+  | { t: "ran"; id: number; ok: false; error: string }
+  | { t: "marks"; marks: Marks }
   | { t: "height"; px: number };
 
 /** Messages ViaLink sends the runtime. */
 export type HostMessage =
   | { t: "reply"; id: number; ok: true; value: unknown }
   | { t: "reply"; id: number; ok: false; error: string }
-  | { t: "snapshot"; snapshot: Snapshot };
+  | { t: "snapshot"; snapshot: Snapshot }
+  | { t: "run"; id: number; job: Job };
 
 export function sandboxRuntime(env: RuntimeEnv): void {
   void (async () => {
@@ -102,6 +149,12 @@ export function sandboxRuntime(env: RuntimeEnv): void {
     let snap = start.snapshot;
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
     const listeners = new Set<() => void>();
+    const tasks = new Map<number, () => unknown>();
+    let runJob: (job: Job) => Promise<unknown> = async () => {
+      throw new Error("It isn't ready yet.");
+    };
+    /** Works out the marks again (core runs of files with decorations). */
+    let mark = () => {};
     let nextId = 1;
     port.onmessage = (e: MessageEvent<HostMessage>) => {
       const msg = e.data;
@@ -120,6 +173,12 @@ export function sandboxRuntime(env: RuntimeEnv): void {
             send({ t: "error", message: describe(err) });
           }
         }
+        mark();
+      } else if (msg.t === "run") {
+        runJob(msg.job).then(
+          (value) => send({ t: "ran", id: msg.id, ok: true, value }),
+          (err: unknown) => send({ t: "ran", id: msg.id, ok: false, error: describe(err) }),
+        );
       }
     };
     const call = (m: string, ...a: unknown[]) =>
@@ -140,6 +199,23 @@ export function sandboxRuntime(env: RuntimeEnv): void {
       Record<string, unknown> | undefined;
     const text = (key: string) => (def && typeof def[key] === "string" ? (def[key] as string) : "");
     const view = def?.view as { title?: unknown; render?: unknown } | undefined;
+    const list = (key: string) => (Array.isArray(def?.[key]) ? [...(def[key] as unknown[])] : []);
+    const badList = ["requires", "optional", "conflicts"].find(
+      (key) =>
+        def?.[key] !== undefined &&
+        !(Array.isArray(def[key]) && list(key).every((x) => typeof x === "string")),
+    );
+    type Handler = { hook: string; phase: HookPhase; run: (...args: unknown[]) => unknown };
+    const hooks = list("hooks") as Handler[];
+    const decorations = def?.decorations as
+      | {
+          keycap?: (
+            key: { layer: number; row: number; col: number; code: number },
+            state: unknown,
+          ) => unknown;
+          layerCard?: (layer: number, state: unknown) => unknown;
+        }
+      | undefined;
     const problem = !def
       ? "The file has no `export default { … }` with the extension in it."
       : !text("id")
@@ -159,7 +235,25 @@ export function sandboxRuntime(env: RuntimeEnv): void {
                 : def.network !== undefined &&
                     (!Array.isArray(def.network) || !def.network.every((n) => typeof n === "string"))
                   ? 'network must be a list of sites, like ["https://api.example.com"].'
-                  : null;
+                  : badList
+                    ? `${badList} must be a list of extension ids.`
+                    : (def.hooks !== undefined && !Array.isArray(def.hooks)) ||
+                        !hooks.every(
+                          (h) =>
+                            h &&
+                            typeof h.hook === "string" &&
+                            ["before", "filter", "after"].includes(h.phase) &&
+                            typeof h.run === "function",
+                        )
+                      ? "hooks must be a list of { hook, phase, run }, with phase before, filter or after."
+                      : decorations !== undefined &&
+                          (!decorations ||
+                            typeof decorations !== "object" ||
+                            [decorations.keycap, decorations.layerCard].some(
+                              (f) => f !== undefined && typeof f !== "function",
+                            ))
+                        ? "decorations takes the functions keycap and layerCard."
+                        : null;
     if (problem || !def) {
       send({ t: "error", message: problem ?? "" });
       return;
@@ -172,7 +266,12 @@ export function sandboxRuntime(env: RuntimeEnv): void {
         description: text("description"),
         view: view ? (view.title as string) : null,
         probe: typeof def.probe === "function",
-        network: Array.isArray(def.network) ? [...(def.network as string[])] : [],
+        network: list("network") as string[],
+        requires: list("requires") as string[],
+        optional: list("optional") as string[],
+        conflicts: list("conflicts") as string[],
+        hooks: hooks.map(({ hook, phase }) => ({ hook, phase })),
+        marks: !!(decorations?.keycap || decorations?.layerCard),
       };
       send({ t: "result", value: info });
       return;
@@ -184,6 +283,26 @@ export function sandboxRuntime(env: RuntimeEnv): void {
     };
     const codeName = (code: number) => now().names[code] ?? `0x${(code >>> 0).toString(16).padStart(4, "0")}`;
     const opened = new Map<string, unknown>();
+    const failed = (err: unknown) => send({ t: "error", message: describe(err) });
+    /** Starts a scheduled task: ViaLink's scheduler says when, the function runs here. */
+    const schedule = (
+      how: "every" | "once" | "idle",
+      ms: number,
+      fn: () => unknown,
+      options: { name: string; kind?: string },
+    ) => {
+      const n = nextId++;
+      tasks.set(n, fn);
+      call("schedule.start", n, how, ms, { name: options?.name, kind: options?.kind }).catch((err) => {
+        tasks.delete(n);
+        failed(err);
+      });
+      return {
+        stop() {
+          if (tasks.delete(n)) call("schedule.stop", n).catch(() => undefined);
+        },
+      };
+    };
     const ctx = {
       get board() {
         return { ...now().board, codeName };
@@ -244,6 +363,21 @@ export function sandboxRuntime(env: RuntimeEnv): void {
       },
       ui: {
         confirm: (message: string) => call("confirm", message) as Promise<boolean>,
+        overlay(overlay: { anchor: string; title: string; body?: string }) {
+          const n = nextId++;
+          call("overlay.open", n, { ...overlay }).catch(failed);
+          return { close: () => void call("overlay.close", n).catch(() => undefined) };
+        },
+      },
+      schedule: {
+        every: (ms: number, fn: () => unknown, o: { name: string }) => schedule("every", ms, fn, o),
+        once: (ms: number, fn: () => unknown, o: { name: string }) => schedule("once", ms, fn, o),
+        idle: (fn: () => unknown, o: { name: string }) => schedule("idle", 0, fn, o),
+      },
+      /** Says that something the marks or the view show changed (state you keep yourself). */
+      changed() {
+        mark();
+        call("changed").catch(() => undefined);
       },
       /** Calls `fn` after the board, keymap or this extension's state changed; returns a function that stops it. */
       onChange(fn: () => void) {
@@ -253,11 +387,60 @@ export function sandboxRuntime(env: RuntimeEnv): void {
     };
 
     try {
-      if (start.mode === "probe") {
+      const runTask = async (n: number) => {
+        await tasks.get(n)?.();
+      };
+      if (start.mode === "core") {
+        env.watchErrors?.((message) => send({ t: "error", message }));
         const probe = def.probe as ((c: typeof ctx) => unknown) | undefined;
-        const answer = probe ? await probe(ctx) : true;
-        send({ t: "result", value: answer !== false && answer !== null });
+        /** The extension's state: what its probe returned, given to its hooks and marks. */
+        const state = probe ? await probe(ctx) : true;
+        const runs = state !== false && state !== null;
+        runJob = async (job) => {
+          if (job.what === "task") return runTask(job.n);
+          const handler = hooks[job.n];
+          const out: HookOutcome = { vetoes: [], confirms: [], puts: [] };
+          const event: Record<string, unknown> = { ...(job.event as object) };
+          if (job.can.includes("preventDefault"))
+            event.preventDefault = (reason: string) => void out.vetoes.push(String(reason));
+          if (job.can.includes("requireConfirm"))
+            event.requireConfirm = (message: string) => void out.confirms.push(String(message));
+          if (job.can.includes("put")) event.put = (value: unknown) => void out.puts.push(value);
+          if (handler.phase === "filter") out.plan = await handler.run(job.plan, event, ctx, state);
+          else await handler.run(event, ctx, state);
+          return out;
+        };
+        let marked = "";
+        if (runs && (decorations?.keycap || decorations?.layerCard)) {
+          mark = () => {
+            const { board, keymap } = now();
+            const marks: Marks = { keycap: {}, layerCard: {} };
+            try {
+              for (let layer = 0; layer < board.layers; layer++) {
+                const card = decorations.layerCard?.(layer, state);
+                if (card) marks.layerCard[layer] = card as Marks["layerCard"][string];
+                if (!decorations.keycap) continue;
+                for (const { row, col } of board.keys as { row: number; col: number }[]) {
+                  const code = keymap[layer]?.[row]?.[col] ?? 0;
+                  const key = decorations.keycap({ layer, row, col, code }, state);
+                  if (key) marks.keycap[`${layer},${row},${col}`] = key as Marks["keycap"][string];
+                }
+              }
+            } catch (err) {
+              failed(err);
+              return;
+            }
+            const json = JSON.stringify(marks);
+            if (json === marked) return;
+            marked = json;
+            send({ t: "marks", marks: JSON.parse(json) as Marks });
+          };
+        }
+        send({ t: "result", value: runs });
+        // After the result: marks that fail are an error to show, not a failed probe.
+        mark();
       } else {
+        runJob = async (job) => (job.what === "task" ? runTask(job.n) : undefined);
         if (!view || !env.root) throw new Error("This extension has no view.");
         env.watchErrors?.((message) => send({ t: "error", message }));
         env.watchHeight?.((px) => send({ t: "height", px }));

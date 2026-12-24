@@ -202,6 +202,9 @@ export class Keyboard {
   private readonly states: ExtensionStates;
   /** Built service implementations, by extension id then service id; dropped when the extension stops. */
   private readonly provisions = new Map<string, Map<string, unknown>>();
+  /** What extensions asked to hear about (ctx.onChange, ctx.onStop), by extension id. */
+  private readonly changeListeners = new Map<string, Set<() => void>>();
+  private readonly stopListeners = new Map<string, Set<() => void>>();
   private overlayList: readonly (Overlay & { id: number; owner: string })[] = [];
   private overlaySeq = 0;
   /** The extension whose before/filter handler is running; its writes throw meanwhile. */
@@ -244,6 +247,9 @@ export class Keyboard {
       if (event.kind !== "disconnected") return;
       this.scheduler.pause("disconnected");
       this.scheduler.stopAll();
+      for (const id of new Set([...this.stopListeners.keys(), ...this.changeListeners.keys()])) {
+        this.endExtension(id);
+      }
     });
   }
 
@@ -472,9 +478,7 @@ export class Keyboard {
         // Turning it on again probes afresh.
         this.supported.delete(extension.id);
         this.active.delete(extension.id);
-        this.scheduler.stopOwner(extension.id);
-        this.provisions.delete(extension.id);
-        this.overlayList = this.overlayList.filter((o) => o.owner !== extension.id);
+        this.endExtension(extension.id);
       }
     }
     const order = BUILTIN_EXTENSIONS.map((e) => e.id);
@@ -661,9 +665,34 @@ export class Keyboard {
   async supportsExtension(ext: KeyboardExtension<unknown>): Promise<boolean> {
     const known = this.supported.get(ext.id);
     if (known !== undefined) return known;
-    const ok = (await ext.probe(this.extensionContext(ext))) !== null;
-    this.supported.set(ext.id, ok);
-    return ok;
+    try {
+      const ok = (await ext.probe(this.extensionContext(ext))) !== null;
+      this.supported.set(ext.id, ok);
+      return ok;
+    } finally {
+      // Only a question: what the probe started ends here.
+      if (!this.active.has(ext.id)) this.endExtension(ext.id);
+    }
+  }
+
+  /** Cleans up after an extension that stopped: its tasks, services, overlays and listeners. */
+  private endExtension(id: string): void {
+    this.scheduler.stopOwner(id);
+    this.provisions.delete(id);
+    this.overlayList = this.overlayList.filter((o) => o.owner !== id);
+    this.changeListeners.delete(id);
+    const stopped = this.stopListeners.get(id);
+    this.stopListeners.delete(id);
+    for (const fn of stopped ?? []) this.callExtension(id, fn);
+  }
+
+  /** Calls an extension's listener; one that throws is reported and doesn't stop the others. */
+  private callExtension(id: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      this.notify("error", `${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private async probeExtensions(
@@ -720,10 +749,10 @@ export class Keyboard {
     // Extensions that stopped running lose their scheduled work.
     for (const id of this.active.keys()) {
       if (next.has(id)) continue;
-      this.scheduler.stopOwner(id);
-      this.provisions.delete(id);
-      this.overlayList = this.overlayList.filter((o) => o.owner !== id);
+      this.endExtension(id);
     }
+    // So does what a probe started for one that doesn't run after all.
+    for (const id of this.supported.keys()) if (!next.has(id)) this.endExtension(id);
     this.active.clear();
     for (const [id, entry] of next) this.active.set(id, entry);
     this.statuses = statuses;
@@ -757,6 +786,10 @@ export class Keyboard {
           writable("set an encoder");
           return this.setEncoder(layer, index, direction, code);
         },
+      },
+      keycodes: {
+        parse: async (name) => this.keycodes.parse(name),
+        name: async (code) => this.codeName(code),
       },
       history: {
         record: (write) => {
@@ -798,6 +831,12 @@ export class Keyboard {
         return this.provided(service)[0] ?? null;
       },
       changed: () => this.changed(),
+      onChange: (fn) => {
+        const listeners = this.listenersOf(this.changeListeners, ext.id);
+        listeners.add(fn);
+        return () => void listeners.delete(fn);
+      },
+      onStop: (fn) => void this.listenersOf(this.stopListeners, ext.id).add(fn),
     };
     // A compatible extension's probe is typed without `device`; leaving it out
     // at run time too keeps a cast from getting around that.
@@ -897,6 +936,15 @@ export class Keyboard {
   private changed(): void {
     this.revision++;
     for (const listener of this.listeners) listener();
+    for (const [id, listeners] of [...this.changeListeners]) {
+      for (const fn of [...listeners]) this.callExtension(id, fn);
+    }
+  }
+
+  private listenersOf(map: Map<string, Set<() => void>>, id: string): Set<() => void> {
+    let set = map.get(id);
+    if (!set) map.set(id, (set = new Set()));
+    return set;
   }
 
   private async reload(onProgress?: (p: LoadProgress) => void): Promise<void> {

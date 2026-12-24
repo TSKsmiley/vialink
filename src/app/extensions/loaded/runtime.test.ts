@@ -16,6 +16,7 @@ import { MAX_STATE_BYTES, SandboxSession } from "./host.ts";
 import { sandboxRuntime, type ManifestInfo, type SandboxMode } from "./runtime.ts";
 import { manifestProblem } from "./store.ts";
 
+const NOTHING_MORE = { requires: [], optional: [], conflicts: [], hooks: [], marks: false };
 const THEME = { dark: false, text: "#000", accent: "#0f766e" };
 const open: (() => void)[] = [];
 afterEach(() => open.splice(0).forEach((close) => close()));
@@ -127,6 +128,7 @@ describe("loaded extension manifest", () => {
       view: "Notes",
       probe: true,
       network: ["https://api.example.com"],
+      ...NOTHING_MORE,
     });
     expect(((await run(plugin(), "manifest", null).result) as ManifestInfo).network).toEqual([]);
   });
@@ -150,6 +152,7 @@ describe("loaded extension manifest", () => {
       view: null,
       probe: false,
       network: [],
+      ...NOTHING_MORE,
     };
     expect(manifestProblem(info)).toBeNull();
     expect(manifestProblem({ ...info, id: "macros" })).toMatch(/joined by dots/);
@@ -167,6 +170,7 @@ describe("loaded extension manifest", () => {
       view: "W",
       probe: false,
       network: ["https://api.example.com", "https://example.org:8443", "https://[::1]:9000"],
+      ...NOTHING_MORE,
     };
     expect(manifestProblem(info)).toBeNull();
     for (const site of [
@@ -195,12 +199,12 @@ describe("loaded extension context", () => {
       plugin({
         probe: (c: HostContext) => c.board.layers === 2 && c.keymap.get(0, 0, 0) === ctx.keymap.get(0, 0, 0),
       }),
-      "probe",
+      "core",
       ctx,
     ).result;
     expect(seen).toBe(true);
-    expect(await run(plugin({ probe: () => false }), "probe", ctx).result).toBe(false);
-    expect(await run(plugin(), "probe", ctx).result).toBe(true);
+    expect(await run(plugin({ probe: () => false }), "core", ctx).result).toBe(false);
+    expect(await run(plugin(), "core", ctx).result).toBe(true);
   });
 
   it("writes keys through the keyboard, as one undo step per group", async () => {
@@ -219,7 +223,7 @@ describe("loaded extension context", () => {
           return true;
         },
       }),
-      "probe",
+      "core",
       ctx,
     ).result;
     expect([kb.getKey(0, 0, 0), kb.getKey(0, 0, 1)]).toEqual([0x04, 0x05]);

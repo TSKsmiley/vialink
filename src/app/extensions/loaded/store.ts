@@ -3,6 +3,9 @@
 // (localStorage) with their source, so they run again on the next visit.
 // Read at connect time, so it is synchronous. ViaLink-only.
 
+import { findCycle } from "../../../core/extensions/manifest.ts";
+import type { KeyboardExtension } from "../../../core/extensions/types.ts";
+import { LOADED_HOOKS } from "./core.ts";
 import type { ManifestInfo } from "./runtime.ts";
 
 /** A loaded extension: what its file says about itself, and the file. */
@@ -21,6 +24,9 @@ const KEY = "vialink.loadedExtensions";
 let records: LoadedRecord[] | null = null;
 const listeners = new Set<() => void>();
 
+/** What a file kept by an earlier version of the loader didn't say. */
+const NOTHING_MORE = { requires: [], optional: [], conflicts: [], hooks: [], marks: false };
+
 function isRecord(x: unknown): x is LoadedRecord {
   if (!x || typeof x !== "object") return false;
   const r = x as Record<string, unknown>;
@@ -37,7 +43,7 @@ function isRecord(x: unknown): x is LoadedRecord {
 function read(): LoadedRecord[] {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? "[]") as unknown;
-    return Array.isArray(raw) ? raw.filter(isRecord) : [];
+    return Array.isArray(raw) ? raw.filter(isRecord).map((r) => ({ ...NOTHING_MORE, ...r })) : [];
   } catch {
     return [];
   }
@@ -86,6 +92,9 @@ export function resetRecordsForTests(): void {
 
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
 
+/** A built-in or a loaded extension's id. */
+const ANY_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
 /**
  * What is wrong with a manifest, or null. A loaded extension's id has a dot
  * ("yourname.key-memos"); built-in ids never do, so the two can't clash.
@@ -105,8 +114,50 @@ export function manifestProblem(info: ManifestInfo): string | null {
       return `"${site.slice(0, 80)}" in network isn't a site like "https://api.example.com" (https, no path, no wildcards).`;
     }
   }
+  const { requires, optional, conflicts } = info;
+  for (const [field, ids] of Object.entries({ requires, optional, conflicts })) {
+    if (ids.length > MAX_IDS) return `It lists more than ${MAX_IDS} extensions in ${field}.`;
+    if (ids.includes(info.id)) return `It lists itself in ${field}.`;
+    const bad = ids.find((id) => !ANY_ID.test(id) || id.length > 64);
+    if (bad !== undefined) return `"${bad.slice(0, 64)}" in ${field} isn't an extension's id.`;
+  }
+  const both = requires.find((id) => conflicts.includes(id));
+  if (both) return `It both requires and conflicts with "${both}".`;
+  if (info.hooks.length > MAX_HOOKS) return `It handles more than ${MAX_HOOKS} hooks.`;
+  for (const { hook, phase } of info.hooks) {
+    if (!Object.hasOwn(LOADED_HOOKS, hook)) {
+      return `"${hook.slice(0, 64)}" isn't a hook it can handle (${Object.keys(LOADED_HOOKS).join(", ")}).`;
+    }
+    if (LOADED_HOOKS[hook] === null && phase !== "after") return `${hook} has only an after phase.`;
+    const owner = hook.slice(0, hook.indexOf("."));
+    if (owner !== "layer" && !requires.includes(owner) && !optional.includes(owner)) {
+      return `It handles ${hook} without listing "${owner}" in requires or optional.`;
+    }
+  }
   return null;
 }
+
+/**
+ * Why `info` can't join the extensions in `others`, or null: extensions that need
+ * each other in a circle can't be started.
+ */
+export function dependencyProblem(
+  info: ManifestInfo,
+  others: readonly KeyboardExtension<unknown>[],
+): string | null {
+  const cycle = findCycle([
+    ...others.filter((e) => e.id !== info.id),
+    {
+      id: info.id,
+      requires: info.requires,
+      optional: info.optional,
+    } as unknown as KeyboardExtension<unknown>,
+  ]);
+  return cycle ? `It and other extensions need each other in a circle: ${cycle.join(" → ")}.` : null;
+}
+
+const MAX_IDS = 16;
+const MAX_HOOKS = 16;
 
 /** Most sites one extension may connect to. */
 export const MAX_SITES = 8;
