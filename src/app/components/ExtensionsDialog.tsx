@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { useEffect, useState } from "react";
-import { BUILTIN_EXTENSIONS } from "../../core/extensions/index.ts";
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import type { ExtensionGroup, KeyboardExtension } from "../../core/extensions/types.ts";
 import type { Keyboard } from "../../core/keyboard.ts";
-import { markTurnedOn, shortcutConflicts } from "../extensions/registry.tsx";
+import { loadedExtensions, loadedProblem, loadedRecord } from "../extensions/loaded/loaded.tsx";
+import type { ManifestInfo } from "../extensions/loaded/runtime.ts";
+import { runHidden } from "../extensions/loaded/sandbox.ts";
+import {
+  keepRecord,
+  loadedRecords,
+  manifestProblem,
+  MAX_SOURCE_BYTES,
+  removeRecord,
+  siteList,
+  subscribeRecords,
+  type LoadedRecord,
+} from "../extensions/loaded/store.ts";
+import { allExtensions, markTurnedOn, shortcutConflicts } from "../extensions/registry.tsx";
 import {
   nameList,
   planTurnOff,
@@ -42,14 +54,28 @@ interface Props {
   keyboard: Keyboard | null;
   onError: (message: string) => void;
   onClose: () => void;
-  /** The extensions to list; every built-in one by default (tests pass their own). */
+  /** The extensions to list; every built-in and loaded one by default (tests pass their own). */
   extensions?: readonly KeyboardExtension<unknown>[];
+  /** Reads an extension file's manifest in a sandbox (tests pass a stand-in). */
+  inspect?: (source: string, fileName: string) => Promise<ManifestInfo>;
 }
 
 interface Question {
   text: string;
   changes: readonly SwitchChange[];
 }
+
+/** An extension file read and checked, waiting for the user to load it. */
+interface Offer {
+  info: ManifestInfo;
+  source: string;
+  fileName: string;
+  /** The loaded extension with the same id it would replace. */
+  replaces: LoadedRecord | undefined;
+}
+
+const readManifest = async (source: string, fileName: string) =>
+  (await runHidden("manifest", source, null, fileName)) as ManifestInfo;
 
 /**
  * Turns built-in features on and off, in foldable groups (design board
@@ -67,11 +93,20 @@ export function ExtensionsDialog({
   keyboard,
   onError,
   onClose,
-  extensions = BUILTIN_EXTENSIONS,
+  extensions: given,
+  inspect = readManifest,
 }: Props) {
   useKeyboardVersion(keyboard);
+  // A load or a removal changes the list.
+  useSyncExternalStore(subscribeRecords, loadedRecords);
+  const extensions = given ?? allExtensions();
   const [checking, setChecking] = useState<string | null>(null);
   const [question, setQuestion] = useState<Question | null>(null);
+  const [offer, setOffer] = useState<Offer | null>(null);
+  const [removing, setRemoving] = useState<LoadedRecord | null>(null);
+  const [reading, setReading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const busy = checking !== null || question !== null || offer !== null || removing !== null || reading;
   const active = new Set(keyboard?.activeExtensions.map((a) => a.extension.id) ?? []);
   const nameOf = (id: string) => extensions.find((e) => e.id === id)?.name ?? id;
   // A shortcut two switched-on extensions both want goes to the one loaded first.
@@ -81,11 +116,13 @@ export function ExtensionsDialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (question) setQuestion(null);
+      else if (offer) setOffer(null);
+      else if (removing) setRemoving(null);
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, question]);
+  }, [onClose, question, offer, removing]);
 
   const apply = async (changes: readonly SwitchChange[]) => {
     setQuestion(null);
@@ -123,6 +160,74 @@ export function ExtensionsDialog({
     else await apply(plan.changes);
   };
 
+  /** Reads the chosen file and asks whether to load it. */
+  const choose = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > MAX_SOURCE_BYTES) {
+      onError(`${file.name} is too big for an extension (at most ${MAX_SOURCE_BYTES / 1024} KB).`);
+      return;
+    }
+    setReading(true);
+    try {
+      const source = await file.text();
+      const info = await inspect(source, file.name);
+      const problem = manifestProblem(info);
+      if (problem) throw new Error(problem);
+      setOffer({ info, source, fileName: file.name, replaces: loadedRecord(info.id) });
+    } catch (err) {
+      onError(`${file.name} can't be loaded: ${errorMessage(err)}`);
+    } finally {
+      setReading(false);
+    }
+  };
+
+  /** Keeps the offered extension and turns it on (a replaced one starts afresh). */
+  const load = async ({ info, source, fileName, replaces }: Offer) => {
+    setOffer(null);
+    try {
+      keepRecord({ ...info, source, fileName, loadedAt: Date.now() });
+    } catch (err) {
+      onError(errorMessage(err));
+      return;
+    }
+    const ext = loadedExtensions().find((x) => x.id === info.id)!;
+    markTurnedOn([ext.id]);
+    const next = new Set(disabled);
+    next.delete(ext.id);
+    onChange(next);
+    if (!keyboard) return;
+    setChecking(ext.id);
+    try {
+      await keyboard.setExtensionsEnabled([
+        ...(replaces ? [{ extension: ext, enabled: false }] : []),
+        { extension: ext, enabled: true },
+      ]);
+    } catch (err) {
+      onError(`${ext.name}: ${errorMessage(err)}`);
+    } finally {
+      setChecking(null);
+    }
+  };
+
+  /** Stops a loaded extension and forgets its file. */
+  const remove = async (record: LoadedRecord) => {
+    setRemoving(null);
+    const ext = extensions.find((x) => x.id === record.id);
+    try {
+      if (keyboard && ext) await keyboard.setExtensionsEnabled([{ extension: ext, enabled: false }]);
+    } catch (err) {
+      onError(`${record.name}: ${errorMessage(err)}`);
+    }
+    removeRecord(record.id);
+    if (disabled.has(record.id)) {
+      const next = new Set(disabled);
+      next.delete(record.id);
+      onChange(next);
+    }
+  };
+
   const status = (ext: KeyboardExtension<unknown>): string | null => {
     if (checking === ext.id) return "Checking the keyboard…";
     if (disabled.has(ext.id)) return keyboard ? "Turned off." : null;
@@ -132,8 +237,10 @@ export function ExtensionsDialog({
     switch (s.kind) {
       case "active":
         return "Active on this keyboard.";
-      case "unsupported":
-        return "Not supported by this keyboard.";
+      case "unsupported": {
+        const problem = loadedProblem(ext.id);
+        return problem ? `Couldn't check this keyboard: ${problem}` : "Not supported by this keyboard.";
+      }
       case "needs":
         return `Needs ${nameList(s.ids.map(nameOf))}.`;
       case "conflict":
@@ -168,7 +275,7 @@ export function ExtensionsDialog({
         </div>
         <div className="dialog-body">
           {GROUPS.map((group) => {
-            const items = extensions.filter((ext) => ext.group === group.id);
+            const items = extensions.filter((ext) => ext.group === group.id && !loadedRecord(ext.id));
             if (items.length === 0) return null;
             const on = items.filter((ext) => !disabled.has(ext.id)).length;
             return (
@@ -197,7 +304,7 @@ export function ExtensionsDialog({
                           <input
                             type="checkbox"
                             checked={!disabled.has(ext.id)}
-                            disabled={checking !== null || question !== null}
+                            disabled={busy}
                             onChange={(e) => void toggle(ext, e.target.checked)}
                           />
                           <strong>{ext.name}</strong>
@@ -236,6 +343,25 @@ export function ExtensionsDialog({
               </details>
             );
           })}
+          <LoadedSection
+            items={extensions.filter((ext) => loadedRecord(ext.id))}
+            disabled={disabled}
+            busy={busy}
+            reading={reading}
+            status={status}
+            active={active}
+            onToggle={(ext, on) => void toggle(ext, on)}
+            onLoad={() => fileInput.current?.click()}
+            onRemove={setRemoving}
+          />
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".js,.mjs,text/javascript"
+            hidden
+            aria-label="Extension file"
+            onChange={(e) => void choose(e)}
+          />
         </div>
         {question ? (
           <div
@@ -249,6 +375,55 @@ export function ExtensionsDialog({
               Yes
             </button>
           </div>
+        ) : offer ? (
+          <div
+            className="dialog-actions extension-question"
+            role="alertdialog"
+            aria-label="Load an extension"
+          >
+            <div className="extension-offer">
+              <p>
+                <strong>
+                  {offer.replaces
+                    ? `Replace ${offer.replaces.name} ${offer.replaces.version} with version ${offer.info.version}?`
+                    : `Load ${offer.info.name} ${offer.info.version}?`}
+                </strong>
+              </p>
+              {offer.info.description && <p className="hint">{offer.info.description}</p>}
+              <ul>
+                <li>
+                  It runs sealed off from ViaLink and can&rsquo;t send its own commands to the keyboard.
+                </li>
+                <li>
+                  It can read the keyboard&rsquo;s layout and keymap and change keys. You can undo every
+                  change it makes.
+                </li>
+                {offer.info.view && <li>It adds &ldquo;{offer.info.view}&rdquo; to the editor.</li>}
+                <li>It can keep its own data in layout files and in this browser.</li>
+                {offer.info.network.length === 0 && <li>It isn&rsquo;t allowed on the internet.</li>}
+              </ul>
+              {offer.info.network.length > 0 && <NetworkWarning offer={offer} />}
+            </div>
+            <button onClick={() => setOffer(null)}>Cancel</button>
+            <button className="primary" autoFocus onClick={() => void load(offer)}>
+              {offer.replaces ? "Replace" : "Load"}
+            </button>
+          </div>
+        ) : removing ? (
+          <div
+            className="dialog-actions extension-question"
+            role="alertdialog"
+            aria-label="Remove an extension"
+          >
+            <p>
+              Remove {removing.name}? It stops running and its view closes. What it saved in layout files
+              stays in those files.
+            </p>
+            <button onClick={() => setRemoving(null)}>Cancel</button>
+            <button className="primary" autoFocus onClick={() => void remove(removing)}>
+              Remove
+            </button>
+          </div>
         ) : (
           <div className="dialog-actions">
             <button className="primary" onClick={onClose}>
@@ -258,5 +433,109 @@ export function ExtensionsDialog({
         )}
       </div>
     </div>
+  );
+}
+
+/** What loading a file that uses the internet means; what's new when it replaces one. */
+function NetworkWarning({ offer }: { offer: Offer }) {
+  const before = offer.replaces?.network ?? [];
+  const added = offer.info.network.filter((site) => !before.includes(site));
+  return (
+    <p className="warning extension-network" role="note">
+      <strong>It uses the internet.</strong> Its view connects to {siteList(offer.info.network)}, and anything
+      it sees can go there: this keyboard&rsquo;s layout and keymap, and the data it keeps.
+      {offer.replaces && added.length > 0 && <> New in this version: {siteList(added)}.</>}
+    </p>
+  );
+}
+
+/**
+ * The extensions loaded from files: each with its switch, where it came from
+ * and Remove, then Load extension…. Always shown, so loading is easy to find.
+ */
+function LoadedSection({
+  items,
+  disabled,
+  busy,
+  reading,
+  status,
+  active,
+  onToggle,
+  onLoad,
+  onRemove,
+}: {
+  items: readonly KeyboardExtension<unknown>[];
+  disabled: Set<string>;
+  busy: boolean;
+  reading: boolean;
+  status: (ext: KeyboardExtension<unknown>) => string | null;
+  active: ReadonlySet<string>;
+  onToggle: (ext: KeyboardExtension<unknown>, on: boolean) => void;
+  onLoad: () => void;
+  onRemove: (record: LoadedRecord) => void;
+}) {
+  const on = items.filter((ext) => !disabled.has(ext.id)).length;
+  return (
+    <details open className="extension-group" aria-labelledby="ext-group-loaded">
+      <summary>
+        <svg className="chev" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" />
+        </svg>
+        <h3 id="ext-group-loaded">Loaded from files</h3>
+        {items.length > 0 && (
+          <span className="hint">
+            {on} of {items.length} on
+          </span>
+        )}
+      </summary>
+      <p className="hint">
+        Extensions you load from a .js file. Each runs sealed off from ViaLink: it can read the layout and
+        keymap and change keys, which you can undo, but it can&rsquo;t send its own commands to the keyboard.
+        It uses the internet only if its file asks to, and you&rsquo;re told where before it loads.
+      </p>
+      {items.length > 0 && (
+        <ul className="extension-list">
+          {items.map((ext) => {
+            const record = loadedRecord(ext.id)!;
+            const line = status(ext);
+            return (
+              <li key={ext.id}>
+                <div className="extension-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!disabled.has(ext.id)}
+                      disabled={busy}
+                      onChange={(e) => onToggle(ext, e.target.checked)}
+                    />
+                    <strong>{ext.name}</strong>
+                    <span className="extension-version">{record.version}</span>
+                  </label>
+                  <button disabled={busy} onClick={() => onRemove(record)}>
+                    Remove
+                  </button>
+                </div>
+                {ext.description && <p className="hint">{ext.description}</p>}
+                <p className="hint">
+                  From {record.fileName}
+                  {record.view ? `; adds “${record.view}” to the editor` : ""}
+                  {record.network.length ? `; connects to ${siteList(record.network)}` : ""}.
+                </p>
+                {line && (
+                  <p className={`hint extension-status${active.has(ext.id) ? " on" : ""}`} aria-live="polite">
+                    {line}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="extension-load">
+        <button disabled={busy} onClick={onLoad}>
+          {reading ? "Reading the file…" : "Load extension…"}
+        </button>
+      </p>
+    </details>
   );
 }

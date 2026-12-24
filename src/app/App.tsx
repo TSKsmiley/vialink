@@ -26,6 +26,7 @@ import { ExtensionsDialog } from "./components/ExtensionsDialog.tsx";
 import { UnlockDialog } from "./components/UnlockDialog.tsx";
 import { VilControls } from "./components/VilControls.tsx";
 import {
+  allExtensions,
   enabledExtensions,
   extensionBrowserStorage,
   extensionRecency,
@@ -45,7 +46,6 @@ import { useHistory } from "./shell/useHistory.ts";
 import { docsUrl, GITHUB_PROJECT } from "./docs.ts";
 import { ConnectScreen, type AvailableKeyboard } from "./shell/ConnectScreen.tsx";
 import { Banner, Button, TooltipProvider } from "./ui/index.ts";
-import { BUILTIN_EXTENSIONS } from "../core/extensions/index.ts";
 
 /** The desktop app's updater (offered, never forced); none in the browser. */
 const updater = isDesktop() ? new Updater(tauriUpdater, browserPrefs) : null;
@@ -210,9 +210,10 @@ export function App() {
 
   /** Turns an extension on from outside the Extensions dialog (a layout file's data), asking as it would. */
   const turnOnExtension = async (id: string) => {
-    const ext = BUILTIN_EXTENSIONS.find((e) => e.id === id);
+    const all = allExtensions();
+    const ext = all.find((e) => e.id === id);
     if (!kb || !ext) return;
-    const plan = await planTurnOnFor(kb, ext, BUILTIN_EXTENSIONS, disabledExtensions);
+    const plan = await planTurnOnFor(kb, ext, all, disabledExtensions);
     if (plan.question) {
       const ok = await new Promise<boolean>((resolve) =>
         setConfirmRequest({ messages: [plan.question!], resolve }),
@@ -223,7 +224,7 @@ export function App() {
     if (turnedOn.length > 0) markTurnedOn(turnedOn);
     setSwitches(switchedOff(disabledExtensions, plan.changes));
     // When the keyboard can't run it after all, the load dialog's new plan says why.
-    await kb.setExtensionsEnabled(switchesFor(plan.changes, BUILTIN_EXTENSIONS));
+    await kb.setExtensionsEnabled(switchesFor(plan.changes, all));
   };
 
   return (

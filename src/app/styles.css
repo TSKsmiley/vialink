@@ -332,6 +332,32 @@ svg.keyboard .marquee {
   flex: 1 1 16em;
   margin: 0;
 }
+.extension-offer {
+  flex: 1 1 100%;
+}
+.extension-offer ul {
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+}
+.extension-offer .hint {
+  margin-top: 4px;
+}
+.extension-offer .extension-network {
+  margin: 10px 0 0;
+}
+.extension-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.extension-version {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.extension-load {
+  margin: 10px 0 0;
+}
 
 .rename-layer {
   display: flex;

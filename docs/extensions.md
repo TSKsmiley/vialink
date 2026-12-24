@@ -6,8 +6,10 @@ extension calls, and hooks ViaLink calls. This guide walks through that API and 
 extension from start to finish. The design and the reasons behind it are in the plan doc's
 "Extension API" tab.
 
-Extensions live in this repository only. Loading third-party code needs a security design first:
-anything running in the page has full WebHID access.
+Built-in extensions live in this repository and get the full API below. You can also write an
+extension as a single `.js` file and load it in the Extensions dialog, without changing ViaLink. It
+runs sealed off from the page and gets a smaller API: see
+[Loading an extension from a file](#loading-an-extension-from-a-file).
 
 - [The two halves](#the-two-halves)
 - [Worked example: key memos](#worked-example-key-memos)
@@ -25,6 +27,10 @@ anything running in the page has full WebHID access.
 - [Rules ESLint and tests enforce](#rules-eslint-and-tests-enforce)
 - [Testing](#testing)
 - [Checklist](#checklist)
+- [Loading an extension from a file](#loading-an-extension-from-a-file)
+  - [The file](#the-file)
+  - [The context of a loaded extension](#the-context-of-a-loaded-extension)
+  - [What the sandbox stops](#what-the-sandbox-stops)
 
 ## The two halves
 
@@ -404,3 +410,121 @@ on stock Vial (for example in `layerNames.test.ts`) need its id added.
 - [ ] Anything other code needs is in `<id>.api.ts`.
 - [ ] Tests for the core part (and the UI part if it has one); `pnpm check`, `pnpm lint`,
       `pnpm test` pass.
+
+## Loading an extension from a file
+
+An extension can also be one JavaScript file that anyone loads in **Extensions → Load
+extension…**. ViaLink keeps the file in this browser and runs the extension on every keyboard
+you connect until you remove it. Loading the same id again replaces it, after asking. Try it with
+the example, [key-notes.js](https://vialink.dev/examples/key-notes.js) (source in
+`public/examples/`): a view with a note on every key, saved in `.vialink` files.
+
+A loaded extension runs in a sandbox, not in ViaLink's page. Anything in the page could send any
+command to the keyboard over WebHID, so a loaded extension gets no `ctx.device`. It can't use
+hooks, services or slots either. What it gets is below.
+
+### The file
+
+The file is an ES module whose default export describes the extension:
+
+```js
+export default {
+  id: "yourname.key-notes", // lowercase words joined by dots; the dot keeps it apart from built-in ids
+  name: "Key notes",
+  version: "1.0.0",
+  description: "Write a note on any key.",
+
+  // Optional. Runs when a keyboard connects; false or null keeps the extension off on it.
+  // Without a probe it runs on every keyboard.
+  probe(ctx) {
+    return ctx.board.layers > 1;
+  },
+
+  // Optional. Sites the view may connect to (fetch, XMLHttpRequest, WebSocket, EventSource).
+  // ViaLink warns before loading a file that lists any. Leave it out to stay offline.
+  // network: ["https://api.example.com"],
+
+  // Optional. A view in the editor's sidebar.
+  view: {
+    title: "Key notes",
+    async render(root, ctx) {
+      const draw = () => (root.textContent = `Top-left key: ${ctx.board.codeName(ctx.keymap.get(0, 0, 0))}`);
+      ctx.onChange(draw);
+      draw();
+    },
+  },
+};
+```
+
+- `render` gets an empty element in the view's own page. The page has plain styles for text,
+  buttons, inputs and tables that follow ViaLink's light and dark mode, and the view grows with
+  its content. The page lives while the view is open.
+- The probe runs in a page of its own and must answer within 5 seconds. Probe and view share
+  data only through `ctx.state`.
+- The file can't `import` anything: bundle dependencies into it, for example with
+  `esbuild --bundle --format=esm`. It may be at most 512 KB.
+- Errors are shown in the view, under its content.
+
+#### Using the internet
+
+`network` lists whole sites, exactly as the browser writes an origin: `https://`, the host, a port
+only if it isn't 443, and nothing after it (`https://api.example.com`, not
+`https://api.example.com/v1` or `https://*.example.com`). At most 8.
+
+- Only the view may connect, and only to those sites. The probe stays offline, so nothing goes out
+  just because a keyboard connected.
+- Before loading the file, ViaLink shows the sites and warns that anything the extension sees can go
+  there: the layout, the keymap and its own data. A new version that adds a site says which.
+- Requests come from an opaque origin (`Origin: null`) and carry no cookies, so the site must answer
+  with `Access-Control-Allow-Origin: *`.
+- The view still can't load images, fonts or pages from those sites: fetch what you need and show
+  it from a `blob:` or `data:` URL.
+
+### The context of a loaded extension
+
+The calls cross from the sandbox to ViaLink as messages. Reads answer at once from a copy ViaLink
+keeps up to date; writes return promises. ViaLink checks every call (whole numbers in range, a
+key that exists, plain data) and refuses the rest with an error that says why.
+
+| Member                                                 | What it does                                                                                                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.board`                                            | `viaProtocol`, `vialProtocol`, `uid` (a string), `rows`, `cols`, `layers`, `encoderCount`, `keys`, `encoders`, `layoutOptions`, `macroCount`, and `codeName(code)`, a keycode's QMK name. |
+| `ctx.keymap.get(layer, row, col)`                      | The keycode on a key, or `undefined` where the board has no key. `getEncoder(layer, index, direction)` for encoders.                                                                      |
+| `await ctx.keymap.set(layer, row, col, code)`          | Writes a key, checked and undoable, like the editor's own writes. `setEncoder(layer, index, direction, code)` for encoders.                                                               |
+| `await ctx.keycodes.parse(name)`                       | The keycode for a QMK name or expression (`"KC_A"`, `"LT(1, KC_SPC)"`). `name(code)` is the reverse, for any keycode.                                                                     |
+| `await ctx.state(name, { default, persist, version })` | A state handle: `get()`, and `await set(value)`. Values are plain data (JSON), up to 256 KB each, up to 32 states. `persist` works as in [State](#state).                                 |
+| `await ctx.history.group(label, async () => …)`        | Makes the writes inside one undo step, named with the extension's name in front ("Key notes: Fill layer 2").                                                                              |
+| `ctx.notify.info(text)`, `ctx.notify.error(text)`      | A notice or an error, shown with the extension's name in front.                                                                                                                           |
+| `await ctx.ui.confirm(question)`                       | Asks the user, with the extension's name in front; resolves true for yes.                                                                                                                 |
+| `ctx.onChange(fn)`                                     | Calls `fn` after the board, the keymap or the extension's state changed (an undo too). Returns a function that stops it.                                                                  |
+
+`codeName` knows the keycodes on the keymap; for others it gives hex, and `ctx.keycodes.name`
+gives the name.
+
+### What the sandbox stops
+
+The sandbox is an `<iframe sandbox="allow-scripts">` with its own opaque origin and a
+Content-Security-Policy of `default-src 'none'` (code in `src/app/extensions/loaded/`). ViaLink's
+own page allows no frames from anywhere (`frame-src 'none'`). In the sandbox, an extension can't:
+
+- reach WebHID (or, in the desktop app, the native HID bridge), so it can't send its own commands to
+  the keyboard. ViaLink writes the keys it changes, so they show in the editor and can be undone;
+- read ViaLink's page, its storage or saved layouts, or another extension's state;
+- fetch, load images or fonts, or open windows or forms, except fetching from the sites in its
+  `network` from its view;
+- navigate its frame to another site. ViaLink's page refuses the frame, and a view that leaves its
+  page is stopped.
+
+It can change keys, which you can undo, and draw anything in its own view.
+
+What it can still do: in Chrome, a file written to leak can send what it sees (the layout, the
+keymap, its own data) out through WebRTC, which Content-Security-Policy doesn't cover. The
+desktop app on Linux has no WebRTC. So `network` is what an honest extension uses and what
+ViaLink warns about, but it doesn't make a hostile one keep quiet. Nothing it sees is secret the
+way macros can be (it can't read macros), and the keyboard itself stays out of its reach. Load
+files from people you trust all the same: an extension could still rearrange a keymap in ways you
+notice only later.
+
+These walls are pinned by tests (`loaded.test.tsx`: the frame's `sandbox` and `allow`, the
+policy, ViaLink's `frame-src`) and were checked by hand in Chrome and WebKitGTK with a file that
+tries each way out.

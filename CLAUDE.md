@@ -74,5 +74,13 @@ without failing the release (GitHub had no macOS runner for 0.3.1); re-run it wi
   modules (`index`, `types`, `hooks`, `services`, `manifest`, `state`) or an extension's
   `*.api.ts`; views never get the Keyboard; extension code never starts timers (`ctx.schedule`).
   ESLint enforces all three; `manifest.test.ts` checks the manifests.
+- Extensions loaded from a file run only in the sandbox (`src/app/extensions/loaded/`): never hand
+  them the `Keyboard`, a `DeviceContext` or anything else from the page. Every message from the
+  sandbox is untrusted: `host.ts` checks each call, and a new call needs the same checks and a test
+  in `runtime.test.ts`. `runtime.ts` is sent into the sandbox as source text, so it stays
+  self-contained (no imports, nothing from outside its function). Its walls (the frame's `sandbox`
+  and `allow`, the sandbox policy, `frame-src 'none'` in `index.html`) are pinned in
+  `loaded.test.tsx`: loosen one only on purpose. Network goes only to the sites in the file's
+  `network`, only from its view, and only after the Load dialog warned about them.
 - Licences: own code `GPL-2.0-or-later`; files adapted from Vialite are `GPL-2.0-only` and listed
   in `NOTICE.md`. Keep SPDX headers and credits accurate when borrowing more.
