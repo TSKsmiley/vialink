@@ -17,9 +17,11 @@
 //   index.html), so the extension can't navigate its frame to another site;
 // - one MessageChannel to ViaLink, started only by the frame's first page,
 //   and the session ends when the frame loads another page.
-// Not stopped: in Chrome, WebRTC can still send packets out (CSP doesn't cover
-// it, and Chrome ignores CSP's webrtc directive), so a file written to leak
-// what it sees (layout, keymap, its own data) can. WebKitGTK has no WebRTC.
+// - no WebRTC, which a Content-Security-Policy doesn't cover: the page removes
+//   its constructors before the file runs, and lets no code run in a frame
+//   inside it, which would have fresh ones (BOOT).
+// Not stopped: WebKitGTK acts on <link rel="preconnect"> whatever the policy, so
+// a file written to leak can put a little of what it sees in a host name.
 // See docs/extensions.md, "What the sandbox stops".
 // ViaLink-only.
 
@@ -62,8 +64,22 @@ th, td { text-align: left; padding: 4px 10px 4px 0;
   border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
 `;
 
-/** The page's own script: hands the runtime its environment. */
+/**
+ * The page's own script: closes WebRTC, then hands the runtime its environment.
+ *
+ * WebRTC is the one way out a Content-Security-Policy doesn't cover, so its
+ * constructors go before the extension's file runs. A frame inside the page
+ * would have fresh ones: the added policy (policies only ever add up, and
+ * frames inherit them) stops inline scripts from here on, so no code runs there.
+ */
 const BOOT = `
+for (const key of Object.getOwnPropertyNames(globalThis)) {
+  if (/^(webkit|moz)?RTC/.test(key)) delete globalThis[key];
+}
+const noInline = document.createElement("meta");
+noInline.httpEquiv = "Content-Security-Policy";
+noInline.content = "script-src blob:";
+document.head.append(noInline);
 const started = new Promise((resolve) => {
   addEventListener("message", function once(e) {
     if (e.source !== parent || !e.data || e.data.vialink !== "start" || !e.ports[0]) return;

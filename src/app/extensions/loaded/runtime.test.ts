@@ -154,6 +154,9 @@ describe("loaded extension manifest", () => {
     expect(manifestProblem(info)).toBeNull();
     expect(manifestProblem({ ...info, id: "macros" })).toMatch(/joined by dots/);
     expect(manifestProblem({ ...info, id: "Me.Notes" })).toMatch(/joined by dots/);
+    // A file can forge what the sandbox answers, types included.
+    expect(manifestProblem({ ...info, view: {} as string })).toMatch(/malformed/);
+    expect(manifestProblem({ ...info, network: { length: 0 } as string[] })).toMatch(/malformed/);
     expect(manifestProblem({ ...info, version: "one point oh" })).toMatch(/isn't a version/);
     expect(manifestProblem({ ...info, name: "x".repeat(61) })).toMatch(/longer than 60/);
   });

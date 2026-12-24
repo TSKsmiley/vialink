@@ -21,17 +21,22 @@ const KEY = "vialink.loadedExtensions";
 let records: LoadedRecord[] | null = null;
 const listeners = new Set<() => void>();
 
-function isRecord(x: unknown): x is LoadedRecord {
+function isManifest(x: unknown): x is ManifestInfo {
   if (!x || typeof x !== "object") return false;
   const r = x as Record<string, unknown>;
   return (
-    ["id", "name", "version", "description", "source", "fileName"].every((k) => typeof r[k] === "string") &&
+    ["id", "name", "version", "description"].every((k) => typeof r[k] === "string") &&
     (r.view === null || typeof r.view === "string") &&
     typeof r.probe === "boolean" &&
     Array.isArray(r.network) &&
-    r.network.every((n) => typeof n === "string") &&
-    typeof r.loadedAt === "number"
+    r.network.every((n) => typeof n === "string")
   );
+}
+
+function isRecord(x: unknown): x is LoadedRecord {
+  if (!isManifest(x)) return false;
+  const r = x as Partial<LoadedRecord>;
+  return typeof r.source === "string" && typeof r.fileName === "string" && typeof r.loadedAt === "number";
 }
 
 function read(): LoadedRecord[] {
@@ -91,6 +96,8 @@ const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
  * ("yourname.key-memos"); built-in ids never do, so the two can't clash.
  */
 export function manifestProblem(info: ManifestInfo): string | null {
+  // The answer comes from the sandbox, so its types aren't certain either.
+  if (!isManifest(info)) return "The file's description of the extension is malformed.";
   if (!ID.test(info.id) || info.id.length > 64) {
     return `The id "${info.id.slice(0, 64)}" must be lowercase words joined by dots, like "yourname.key-memos".`;
   }
