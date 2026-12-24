@@ -16,7 +16,7 @@ import { ExtensionsDialog } from "../../components/ExtensionsDialog.tsx";
 import { activePanels, enabledExtensions } from "../registry.tsx";
 import { loadedExtensions, loadedProblem, setSandboxOpenerForTests } from "./loaded.tsx";
 import type { ManifestInfo } from "./runtime.ts";
-import { openSandbox, sandboxPolicy, type SandboxOpener } from "./sandbox.ts";
+import { openSandbox, sandboxDocument, sandboxPolicy, type SandboxOpener } from "./sandbox.ts";
 import { keepRecord, loadedRecords, resetRecordsForTests, type LoadedRecord } from "./store.ts";
 
 const INFO: ManifestInfo = {
@@ -216,6 +216,28 @@ describe("Extensions dialog: loading from a file", () => {
     expect(offer.textContent).toContain("It isn’t allowed on the internet.");
   });
 
+  it("asks before turning off an extension the file conflicts with", async () => {
+    const kb = await board();
+    const id = kb.activeExtensions[0].extension.id;
+    const joins = {
+      ...INFO,
+      conflicts: [id],
+      hooks: [{ hook: "layer.clear", phase: "after" as const }],
+      marks: true,
+    };
+    render(<Harness keyboard={kb} inspect={async () => joins} />);
+    choose();
+    const offer = await screen.findByRole("alertdialog", { name: "Load an extension" });
+    expect(offer.textContent).toContain("It joins in when you clear, swap, copy or paste layers");
+    expect(offer.textContent).toContain("It can mark keys and layers in the editor.");
+    fireEvent.click(within(offer).getByRole("button", { name: "Load" }));
+    const question = await screen.findByRole("alertdialog", { name: "Turn extensions on or off" });
+    expect(kb.extensionStatus(id).kind).toBe("active");
+    fireEvent.click(within(question).getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(kb.extensionStatus("me.key-notes").kind).toBe("active"));
+    expect(kb.extensionStatus(id).kind).toBe("off");
+  });
+
   it("says why a file can't be loaded", async () => {
     const kb = await board([]);
     render(<Harness keyboard={kb} inspect={async () => ({ ...INFO, id: "notes" })} />);
@@ -250,6 +272,17 @@ describe("the sandbox's walls", () => {
     expect(sandboxPolicy()).not.toContain("connect-src");
     expect(sandboxPolicy(["https://api.example.com"])).toContain("; connect-src https://api.example.com;");
     expect(sandboxPolicy()).not.toMatch(/'unsafe-eval'|\*|https?:(?!\/\/api)/);
+  });
+
+  it("the page removes WebRTC and stops inline scripts before the extension's file runs", () => {
+    const page = sandboxDocument();
+    const removed = page.indexOf("delete globalThis[key]");
+    const closed = page.indexOf('noInline.content = "script-src blob:"');
+    expect(removed).toBeGreaterThan(0);
+    expect(closed).toBeGreaterThan(removed);
+    expect(page.indexOf("await import(url)")).toBeGreaterThan(closed);
+    // The page's own script must still get past the policy it starts with.
+    expect(sandboxPolicy()).toContain("script-src 'unsafe-inline' blob:");
   });
 
   it("ViaLink's page allows no frames, so a sandbox can't navigate itself to another site", () => {

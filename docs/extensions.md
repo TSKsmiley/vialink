@@ -448,7 +448,8 @@ A loaded extension uses the same API as the built-in ones, but runs in a sandbox
 page: anything in the page could send any command to the keyboard over WebHID. The parts the
 sandbox has so far work the same in both, and `parity.test.ts` runs the same extension both ways to
 keep it so. What a loaded extension doesn't get yet is under
-[What only built-in extensions have](#what-only-built-in-extensions-have).
+[What only built-in extensions have](#what-only-built-in-extensions-have). This API is new and may
+still grow and change.
 
 ### The file
 
@@ -591,18 +592,19 @@ own page allows no frames from anywhere (`frame-src 'none'`). In the sandbox, an
 - read ViaLink's page, its storage or saved layouts, or another extension's state;
 - fetch, load images or fonts, or open windows or forms, except fetching from the sites in its
   `network` from its view;
+- use WebRTC, which Content-Security-Policy doesn't cover: its constructors are removed before the
+  file runs. Inline scripts and `on…=` attributes don't run either (nor in frames it adds), so
+  attach handlers with `addEventListener`;
 - navigate its frame to another site. ViaLink's page refuses the frame, and a view that leaves its
   page is stopped.
 
 It can change keys, which you can undo, and draw anything in its own view.
 
-What it can still do: in Chrome, a file written to leak can send what it sees (the layout, the
-keymap, its own data) out through WebRTC, which Content-Security-Policy doesn't cover. The
-desktop app on Linux has no WebRTC. So `network` is what an honest extension uses and what
-ViaLink warns about, but it doesn't make a hostile one keep quiet. Nothing it sees is secret the
-way macros can be (it can't read macros), and the keyboard itself stays out of its reach. Load
-files from people you trust all the same: an extension could still rearrange a keymap in ways you
-notice only later.
+What it can still do: a file written to leak can hide a little data in the name of a site it asks
+the browser to get ready to connect to (`<link rel="preconnect">`). WebKitGTK, the desktop app's
+browser on Linux, does make that connection. So don't count on the sandbox to keep the layout and
+keymap from a hostile file; it can't read macros, and the keyboard itself stays out of its reach. Load files from people you trust all the same: an extension could still
+rearrange a keymap in ways you notice only later.
 
 These walls are pinned by tests (`loaded.test.tsx`: the frame's `sandbox` and `allow`, the
 policy, ViaLink's `frame-src`) and were checked by hand in Chrome and WebKitGTK with a file that

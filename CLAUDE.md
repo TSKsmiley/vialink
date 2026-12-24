@@ -74,6 +74,9 @@ without failing the release (GitHub had no macOS runner for 0.3.1); re-run it wi
   modules (`index`, `types`, `hooks`, `services`, `manifest`, `state`) or an extension's
   `*.api.ts`; views never get the Keyboard; extension code never starts timers (`ctx.schedule`).
   ESLint enforces all three; `manifest.test.ts` checks the manifests.
+- Built-in extensions and those loaded from a file are one thing with one API. A new part of `ctx` or
+  of the manifest goes into both, with a case in `src/app/extensions/loaded/parity.test.ts`, which
+  runs the same extension both ways; what files don't have yet is listed in `docs/extensions.md`.
 - Extensions loaded from a file run only in the sandbox (`src/app/extensions/loaded/`): never hand
   them the `Keyboard`, a `DeviceContext` or anything else from the page. Every message from the
   sandbox is untrusted: `host.ts` checks each call, and a new call needs the same checks and a test

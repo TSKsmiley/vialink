@@ -14,7 +14,7 @@ import { SimulatedKeyboard } from "../../../core/sim/simulatedKeyboard.ts";
 import { RequestQueue } from "../../../core/transport/queue.ts";
 import { MAX_STATE_BYTES, SandboxSession } from "./host.ts";
 import { sandboxRuntime, type ManifestInfo, type SandboxMode } from "./runtime.ts";
-import { manifestProblem } from "./store.ts";
+import { dependencyProblem, manifestProblem } from "./store.ts";
 
 const NOTHING_MORE = { requires: [], optional: [], conflicts: [], hooks: [], marks: false };
 const THEME = { dark: false, text: "#000", accent: "#0f766e" };
@@ -157,8 +157,42 @@ describe("loaded extension manifest", () => {
     expect(manifestProblem(info)).toBeNull();
     expect(manifestProblem({ ...info, id: "macros" })).toMatch(/joined by dots/);
     expect(manifestProblem({ ...info, id: "Me.Notes" })).toMatch(/joined by dots/);
+    // A file can forge what the sandbox answers, types included.
+    expect(manifestProblem({ ...info, view: {} as string })).toMatch(/malformed/);
+    expect(manifestProblem({ ...info, network: { length: 0 } as string[] })).toMatch(/malformed/);
+    expect(manifestProblem({ ...info, hooks: [null] as never })).toMatch(/malformed/);
     expect(manifestProblem({ ...info, version: "one point oh" })).toMatch(/isn't a version/);
     expect(manifestProblem({ ...info, name: "x".repeat(61) })).toMatch(/longer than 60/);
+  });
+
+  it("checks the hooks and the other extensions it names", () => {
+    const info: ManifestInfo = {
+      id: "me.key-notes",
+      name: "N",
+      version: "1.0.0",
+      description: "",
+      view: null,
+      probe: false,
+      network: [],
+      ...NOTHING_MORE,
+    };
+    const hooks = (hook: string, phase: "before" | "after" = "after") => ({ hooks: [{ hook, phase }] });
+    expect(manifestProblem({ ...info, ...hooks("layer.clear", "before") })).toBeNull();
+    expect(manifestProblem({ ...info, ...hooks("layer.explode") })).toMatch(/isn't a hook it can handle/);
+    expect(manifestProblem({ ...info, ...hooks("toString") })).toMatch(/isn't a hook it can handle/);
+    expect(manifestProblem({ ...info, ...hooks("layer-sharing.paste") })).toMatch(/without listing/);
+    const shares = { ...info, optional: ["layer-sharing"] };
+    expect(manifestProblem({ ...shares, ...hooks("layer-sharing.paste") })).toBeNull();
+    expect(manifestProblem({ ...shares, ...hooks("layer-sharing.share-text", "before") })).toMatch(
+      /only an after phase/,
+    );
+    expect(manifestProblem({ ...info, requires: ["me.key-notes"] })).toMatch(/lists itself/);
+    expect(manifestProblem({ ...info, conflicts: ["<b>"] })).toMatch(/isn't an extension's id/);
+
+    // A circle of requirements would keep every extension from starting.
+    const other = { id: "me.other", requires: ["me.key-notes"] } as unknown as KeyboardExtension<unknown>;
+    expect(dependencyProblem(info, [other])).toBeNull();
+    expect(dependencyProblem({ ...info, requires: ["me.other"] }, [other])).toMatch(/in a circle/);
   });
 
   it("takes only whole https sites in network: no paths, wildcards or plain http", () => {
