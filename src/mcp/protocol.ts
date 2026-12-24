@@ -2,12 +2,15 @@
 // The Model Context Protocol's JSON-RPC layer, with no dependencies and no
 // environment of its own (no Node, no DOM), so the desktop app's webview and
 // the Node test server run the same code. It answers initialize (echoing the
-// client's protocol version), ping, tools/list and tools/call; notifications
+// client's protocol version), ping, tools/list and tools/call, and serves
+// skills and their files (skills.ts) when the server has any; notifications
 // and the client's own responses need no answer.
 //
 // The transport is the caller's: in the desktop app, src-tauri/src/mcp.rs
 // serves Streamable HTTP on 127.0.0.1 and hands each POSTed message to the
 // page (src/app/mcp/bridge.ts), which answers it with a Dispatcher.
+
+import { handleSkills, InvalidParamsError, SKILLS_EXTENSION, type Skill } from "./skills.ts";
 
 export interface ToolAnnotations {
   title?: string;
@@ -51,6 +54,8 @@ export interface ServerInfo {
   name: string;
   version: string;
   instructions?: string;
+  /** Skills offered to clients that support them (skills.ts). */
+  skills?: readonly Skill[];
 }
 
 export type Logger = (...parts: unknown[]) => void;
@@ -62,7 +67,8 @@ export const INSTRUCTIONS = `Reads and changes the user's Vial keyboard (keymap,
 - Keycodes are QMK expressions (KC_A, LCTL(KC_C), LT(1, KC_SPC), MO(2), TD(0), M1).
 - Before the first write ViaLink saves a .vil backup and reports its path; tell the user.
 - If a write says the keyboard is locked, tell the user which keys to hold, and only call unlock once they agree.
-- undo_last reverts the last change in ViaLink's undo history.`;
+- undo_last reverts the last change in ViaLink's undo history.
+- To make, change or debug the user's own ViaLink extension (plugin), use the make-vialink-extension skill, or call get_extension_guide if you can't load skills.`;
 
 function toResult(value: ToolResult | string | object): ToolResult {
   if (typeof value === "string") return { content: [{ type: "text", text: value }] };
@@ -92,7 +98,10 @@ export async function handleMessage(
       const asked = msg.params?.protocolVersion;
       return reply({
         protocolVersion: typeof asked === "string" ? asked : LATEST_PROTOCOL,
-        capabilities: { tools: {} },
+        capabilities: {
+          tools: {},
+          ...(info.skills ? { resources: {}, extensions: { [SKILLS_EXTENSION]: {} } } : {}),
+        },
         serverInfo: { name: info.name, version: info.version },
         ...(info.instructions ? { instructions: info.instructions } : {}),
       });
@@ -121,8 +130,18 @@ export async function handleMessage(
         return reply({ content: [{ type: "text", text }], isError: true });
       }
     }
-    default:
+    default: {
+      if (info.skills) {
+        try {
+          const result = await handleSkills(info.skills, msg.method, msg.params);
+          if (result) return reply(result);
+        } catch (err) {
+          if (err instanceof InvalidParamsError) return error(-32602, err.message);
+          throw err;
+        }
+      }
       return error(-32601, `Method not found: ${msg.method}`);
+    }
   }
 }
 

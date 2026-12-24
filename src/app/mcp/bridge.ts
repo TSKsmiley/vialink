@@ -11,6 +11,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { extensionSkill } from "../../mcp/extensionSkill.ts";
 import { Dispatcher, INSTRUCTIONS } from "../../mcp/protocol.ts";
 import { makeTools } from "../../mcp/tools.ts";
 import type { AppMcpHost } from "./appHost.ts";
@@ -67,7 +68,7 @@ export function startMcpBridge(host: AppMcpHost): () => void {
     host.dataFolder = await invoke<string>("mcp_data_folder").catch(() => host.dataFolder);
     const dispatcher = new Dispatcher(
       makeTools(host),
-      { name: "vialink", version: __APP_VERSION__, instructions: INSTRUCTIONS },
+      { name: "vialink", version: __APP_VERSION__, instructions: INSTRUCTIONS, skills: [extensionSkill] },
       log,
     );
     const stop = await listen<{ id: number; body: string }>("mcp-request", (event) => {

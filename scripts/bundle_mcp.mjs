@@ -9,7 +9,7 @@
 // each module is compiled to CommonJS with TypeScript's transpileModule (the
 // `typescript` devDependency) and wrapped in a function; a few lines of
 // loader run them on demand. JSON files become modules, `?inline` imports a
-// data: URL (as Vite does), Node built-ins come from Node, and the
+// data: URL and `?raw` imports the file's text (as Vite does), Node built-ins come from Node, and the
 // "xz-decompress" package is replaced by src/mcp/xz-node.ts.
 //
 //   node scripts/bundle_mcp.mjs [--entry src/mcp/devserver.ts] [--out <file>]
@@ -55,11 +55,13 @@ const order = [];
 function addModule(id) {
   if (modules.has(id)) return;
   modules.set(id, null);
-  const file = join(root, id.replace(/\?inline$/, ""));
+  const file = join(root, id.replace(/\?(inline|raw)$/, ""));
   let code;
   if (id.endsWith("?inline")) {
     const data = readFileSync(file).toString("base64");
     code = `module.exports = { __esModule: true, default: ${JSON.stringify(`data:application/octet-stream;base64,${data}`)} };`;
+  } else if (id.endsWith("?raw")) {
+    code = `module.exports = { __esModule: true, default: ${JSON.stringify(readFileSync(file, "utf8"))} };`;
   } else if (id.endsWith(".json")) {
     code = `module.exports = ${JSON.stringify(JSON.parse(readFileSync(file, "utf8")))};`;
   } else {
@@ -102,8 +104,9 @@ function resolveSpec(from, spec) {
   const id = relative(root, resolve(root, dirname(from), path))
     .split("\\")
     .join("/");
-  if (query && query !== "inline") throw new Error(`${from}: unsupported import query ?${query}`);
-  return query ? `${id}?inline` : id;
+  if (query && query !== "inline" && query !== "raw")
+    throw new Error(`${from}: unsupported import query ?${query}`);
+  return query ? `${id}?${query}` : id;
 }
 
 addModule(entry);
